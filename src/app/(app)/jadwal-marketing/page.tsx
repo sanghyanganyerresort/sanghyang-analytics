@@ -19,8 +19,8 @@ export const metadata = {
 export const dynamic = "force-dynamic";
 
 /**
- * Halaman Jadwal Marketing berbentuk Gantt Chart hierarkis (2026–2028+) lengkap dengan
- * Kalender Libur & Momen Marketing Indonesia serta pelacakan promo media sosial.
+ * Halaman Jadwal Marketing berbentuk Gantt Chart hierarkis (2026–2036) lengkap dengan
+ * penanda Libur Nasional, Cuti Bersama, dan Musim Wisata Indonesia serta pelacakan promo media sosial.
  * Terbuka untuk semua akun kecuali Direksi (`dashboardOnly`); akun GM bersifat baca-saja.
  */
 export default async function JadwalMarketingPage() {

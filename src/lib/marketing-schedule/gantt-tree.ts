@@ -15,8 +15,9 @@ import {
   type CampaignGroupKind,
 } from "./campaign-category";
 import {
-  SCHEDULE_OUTLETS,
   SCHEDULE_OUTLET_MAP,
+  SELECTABLE_SCHEDULE_OUTLETS,
+  normalizeScheduleOutletKey,
   type MarketingScheduleItem,
   type ScheduleOutletKey,
   type ScheduleSourceType,
@@ -32,6 +33,8 @@ export interface GanttFilterState {
   search: string;
   campaignKind?: "all" | CampaignGroupKind;
   campaignCategory?: "all" | CampaignCategoryKey;
+  /** Jika true, sembunyikan promo/event yang sudah 100% selesai (masuk ke riwayat). */
+  hideCompleted?: boolean;
 }
 
 export interface GanttTreeRow {
@@ -216,7 +219,12 @@ function matchesItemFilter(
   filter: GanttFilterState,
   campaignRoot: MarketingScheduleItem = item,
 ): boolean {
-  if (filter.outlet !== "all" && item.outletKey !== filter.outlet) return false;
+  if (
+    filter.outlet !== "all" &&
+    normalizeScheduleOutletKey(item.outletKey) !== normalizeScheduleOutletKey(filter.outlet)
+  ) {
+    return false;
+  }
   if (filter.status !== "all" && item.status !== filter.status) return false;
   if (filter.source !== "all" && item.sourceType !== filter.source) return false;
   // Sub-tugas (task/milestone) mewarisi jenis (Promo/Event) dan kategori dari kampanye akarnya
@@ -243,7 +251,7 @@ function matchesItemFilter(
   return true;
 }
 
-function hasActiveFilter(filter: GanttFilterState): boolean {
+function hasAttributeFilter(filter: GanttFilterState): boolean {
   return (
     filter.outlet !== "all" ||
     filter.status !== "all" ||
@@ -254,11 +262,16 @@ function hasActiveFilter(filter: GanttFilterState): boolean {
   );
 }
 
+function hasActiveFilter(filter: GanttFilterState): boolean {
+  return hasAttributeFilter(filter) || Boolean(filter.hideCompleted);
+}
+
 interface InternalRollupInfo {
   effectiveStart: string;
   effectiveEnd: string;
   effectiveProgress: number;
   descendantCount: number;
+  isCompleted: boolean;
   subtreeMatches: boolean;
   selfMatches: boolean;
 }
@@ -269,6 +282,7 @@ function buildInternalTreeState(
 ): {
   childrenMap: Map<string | null, MarketingScheduleItem[]>;
   rollupCache: Map<string, InternalRollupInfo>;
+  resolveRootAncestor: (item: MarketingScheduleItem) => MarketingScheduleItem;
   filtering: boolean;
 } {
   const byId = new Map<string, MarketingScheduleItem>();
@@ -321,27 +335,34 @@ function buildInternalTreeState(
     list.sort(compareItems);
   }
 
-  const rollupCache = new Map<string, InternalRollupInfo>();
-  const filtering = hasActiveFilter(filter);
+  const metricsCache = new Map<
+    string,
+    {
+      effectiveStart: string;
+      effectiveEnd: string;
+      effectiveProgress: number;
+      descendantCount: number;
+      isCompleted: boolean;
+    }
+  >();
 
-  const computeRollup = (item: MarketingScheduleItem, depthGuard = 0): InternalRollupInfo => {
-    const cached = rollupCache.get(item.id);
+  const computeMetrics = (item: MarketingScheduleItem, depthGuard = 0) => {
+    const cached = metricsCache.get(item.id);
     if (cached) return cached;
     const kids = depthGuard < 8 ? (childrenMap.get(item.id) ?? []) : [];
-    const campaignRoot = resolveRootAncestor(item);
-    const selfMatches = !filtering || matchesItemFilter(item, filter, campaignRoot);
+    const leafCompleted = item.progressPct >= 100 || item.status === "completed";
+    const normalizedSelfProgress = item.status === "completed" ? 100 : item.progressPct;
 
     if (kids.length === 0) {
-      const info: InternalRollupInfo = {
+      const m = {
         effectiveStart: item.startDate,
         effectiveEnd: item.endDate,
-        effectiveProgress: item.progressPct,
+        effectiveProgress: normalizedSelfProgress,
         descendantCount: 0,
-        subtreeMatches: selfMatches,
-        selfMatches,
+        isCompleted: leafCompleted,
       };
-      rollupCache.set(item.id, info);
-      return info;
+      metricsCache.set(item.id, m);
+      return m;
     }
 
     let minStart = item.startDate;
@@ -349,40 +370,148 @@ function buildInternalTreeState(
     let weightedSum = 0;
     let weightTotal = 0;
     let descCount = 0;
-    let anyChildMatch = false;
+    let allActiveKidsCompleted = true;
 
     const activeKids = kids.filter((c) => c.status !== "cancelled");
     const activeKidIds = new Set(activeKids.map((c) => c.id));
 
     for (const child of kids) {
-      const cInfo = computeRollup(child, depthGuard + 1);
-      descCount += 1 + cInfo.descendantCount;
-      if (cInfo.subtreeMatches) anyChildMatch = true;
+      const cm = computeMetrics(child, depthGuard + 1);
+      descCount += 1 + cm.descendantCount;
       if (!activeKidIds.has(child.id)) continue;
-      if (cInfo.effectiveStart < minStart) minStart = cInfo.effectiveStart;
-      if (cInfo.effectiveEnd > maxEnd) maxEnd = cInfo.effectiveEnd;
-      const dur = inclusiveDurationDays(cInfo.effectiveStart, cInfo.effectiveEnd);
-      weightedSum += cInfo.effectiveProgress * dur;
+      if (!cm.isCompleted) allActiveKidsCompleted = false;
+      if (cm.effectiveStart < minStart) minStart = cm.effectiveStart;
+      if (cm.effectiveEnd > maxEnd) maxEnd = cm.effectiveEnd;
+      const dur = inclusiveDurationDays(cm.effectiveStart, cm.effectiveEnd);
+      weightedSum += cm.effectiveProgress * dur;
       weightTotal += dur;
     }
 
-    const info: InternalRollupInfo = {
+    const rawProgress = weightTotal > 0 ? Math.round(weightedSum / weightTotal) : normalizedSelfProgress;
+    const effectiveProgress =
+      activeKids.length > 0
+        ? allActiveKidsCompleted
+          ? 100
+          : Math.min(99, rawProgress)
+        : normalizedSelfProgress;
+    const isCompleted = activeKids.length > 0 ? allActiveKidsCompleted : leafCompleted;
+
+    const m = {
       effectiveStart: activeKids.length > 0 ? minStart : item.startDate,
       effectiveEnd: activeKids.length > 0 ? maxEnd : item.endDate,
-      effectiveProgress: activeKids.length > 0 && weightTotal > 0 ? Math.round(weightedSum / weightTotal) : item.progressPct,
+      effectiveProgress,
       descendantCount: descCount,
-      subtreeMatches: selfMatches || anyChildMatch,
+      isCompleted,
+    };
+    metricsCache.set(item.id, m);
+    return m;
+  };
+
+  for (const item of items) {
+    computeMetrics(item);
+  }
+
+  const rollupCache = new Map<string, InternalRollupInfo>();
+  const attrFiltering = hasAttributeFilter(filter);
+  const filtering = hasActiveFilter(filter);
+
+  const computeMatch = (item: MarketingScheduleItem, depthGuard = 0): InternalRollupInfo => {
+    const cached = rollupCache.get(item.id);
+    if (cached) return cached;
+    const m = metricsCache.get(item.id)!;
+    const kids = depthGuard < 8 ? (childrenMap.get(item.id) ?? []) : [];
+    const campaignRoot = resolveRootAncestor(item);
+    const rootMetrics = metricsCache.get(campaignRoot.id)!;
+
+    // Jika filter riwayat menyembunyikan item 100% selesai, seluruh cabang kampanye yang sudah 100% selesai disembunyikan.
+    if (filter.hideCompleted && rootMetrics.isCompleted) {
+      for (const child of kids) {
+        computeMatch(child, depthGuard + 1);
+      }
+      const hiddenInfo: InternalRollupInfo = {
+        ...m,
+        selfMatches: false,
+        subtreeMatches: false,
+      };
+      rollupCache.set(item.id, hiddenInfo);
+      return hiddenInfo;
+    }
+
+    const selfMatches = !attrFiltering || matchesItemFilter(item, filter, campaignRoot);
+    let anyChildMatch = false;
+    for (const child of kids) {
+      const cInfo = computeMatch(child, depthGuard + 1);
+      if (cInfo.subtreeMatches) anyChildMatch = true;
+    }
+
+    const info: InternalRollupInfo = {
+      ...m,
       selfMatches,
+      subtreeMatches: selfMatches || anyChildMatch,
     };
     rollupCache.set(item.id, info);
     return info;
   };
 
   for (const item of items) {
-    computeRollup(item);
+    computeMatch(item);
   }
 
-  return { childrenMap, rollupCache, filtering };
+  return { childrenMap, rollupCache, resolveRootAncestor, filtering };
+}
+
+export interface ScheduleCompletionSummary {
+  totalRootCount: number;
+  completedRootCount: number;
+  incompleteRootCount: number;
+  incompleteItemCount: number;
+  allOutletCounts: Map<ScheduleOutletKey, number>;
+  incompleteOutletCounts: Map<ScheduleOutletKey, number>;
+}
+
+/**
+ * Menghitung ringkasan jumlah promo/event yang sudah 100% selesai (masuk riwayat) vs belum 100% selesai
+ * serta hitungan per outlet (dengan normalisasi `"all-outlets"` -> `"resort"`) dari satu sumber kebenaran pohon.
+ */
+export function summarizeScheduleCompletion(
+  items: readonly MarketingScheduleItem[],
+): ScheduleCompletionSummary {
+  const { childrenMap, rollupCache, resolveRootAncestor } = buildInternalTreeState(items, {
+    outlet: "all",
+    status: "all",
+    source: "all",
+    search: "",
+  });
+  const roots = childrenMap.get(null) ?? [];
+  let completedRootCount = 0;
+  let incompleteRootCount = 0;
+  for (const root of roots) {
+    if (rollupCache.get(root.id)?.isCompleted) completedRootCount += 1;
+    else incompleteRootCount += 1;
+  }
+
+  const allOutletCounts = new Map<ScheduleOutletKey, number>();
+  const incompleteOutletCounts = new Map<ScheduleOutletKey, number>();
+  let incompleteItemCount = 0;
+
+  for (const item of items) {
+    const normalizedOutlet = normalizeScheduleOutletKey(item.outletKey);
+    allOutletCounts.set(normalizedOutlet, (allOutletCounts.get(normalizedOutlet) ?? 0) + 1);
+    const root = resolveRootAncestor(item);
+    if (!rollupCache.get(root.id)?.isCompleted) {
+      incompleteItemCount += 1;
+      incompleteOutletCounts.set(normalizedOutlet, (incompleteOutletCounts.get(normalizedOutlet) ?? 0) + 1);
+    }
+  }
+
+  return {
+    totalRootCount: roots.length,
+    completedRootCount,
+    incompleteRootCount,
+    incompleteItemCount,
+    allOutletCounts,
+    incompleteOutletCounts,
+  };
 }
 
 /**
@@ -455,9 +584,11 @@ function computeGroupRollup(
   let maxEnd = "";
   let weightedSum = 0;
   let weightTotal = 0;
+  let allBasisCompleted = basis.length > 0;
 
   for (const item of basis) {
     const info = rollupCache.get(item.id)!;
+    if (!info.isCompleted) allBasisCompleted = false;
     if (!minStart || info.effectiveStart < minStart) minStart = info.effectiveStart;
     if (!maxEnd || info.effectiveEnd > maxEnd) maxEnd = info.effectiveEnd;
     const dur = inclusiveDurationDays(info.effectiveStart, info.effectiveEnd);
@@ -471,11 +602,14 @@ function computeGroupRollup(
     descendantCount += 1 + info.descendantCount;
   }
 
+  const rawProgress = weightTotal > 0 ? Math.round(weightedSum / weightTotal) : 0;
+  const effectiveProgress = allBasisCompleted ? 100 : Math.min(99, rawProgress);
+
   return {
     effectiveStart: minStart,
     effectiveEnd: maxEnd,
     durationDays: minStart && maxEnd ? inclusiveDurationDays(minStart, maxEnd) : 1,
-    effectiveProgress: weightTotal > 0 ? Math.round(weightedSum / weightTotal) : 0,
+    effectiveProgress,
     itemCount: rootItems.length,
     descendantCount,
   };
@@ -514,11 +648,12 @@ export function buildGroupedGanttRows(
   for (const root of visibleRoots) {
     const kind = resolveCampaignGroupKind(root.itemKind);
     const cat = resolveItemCategory(root);
+    const normalizedRootOutlet = normalizeScheduleOutletKey(root.outletKey);
 
-    let kindMap = byOutlet.get(root.outletKey);
+    let kindMap = byOutlet.get(normalizedRootOutlet);
     if (!kindMap) {
       kindMap = new Map();
-      byOutlet.set(root.outletKey, kindMap);
+      byOutlet.set(normalizedRootOutlet, kindMap);
     }
     let catMap = kindMap.get(kind);
     if (!catMap) {
@@ -539,7 +674,6 @@ export function buildGroupedGanttRows(
     item: MarketingScheduleItem,
     depth: number,
     wbs: string,
-    outletKey: ScheduleOutletKey,
     rootKind: CampaignGroupKind,
     rootCategory: CampaignCategoryKey,
   ) => {
@@ -549,6 +683,7 @@ export function buildGroupedGanttRows(
     const hasChildren = visibleKids.length > 0;
     const itemKindGroup = depth === 3 ? rootKind : resolveCampaignGroupKind(item.itemKind);
     const itemCat = depth === 3 ? rootCategory : resolveItemCategory(item);
+    const itemOutletKey = normalizeScheduleOutletKey(item.outletKey);
 
     rows.push({
       rowType: "item",
@@ -556,7 +691,7 @@ export function buildGroupedGanttRows(
       item,
       wbs,
       depth,
-      outletKey,
+      outletKey: itemOutletKey,
       campaignKind: itemKindGroup,
       campaignCategory: itemCat,
       hasChildren,
@@ -572,13 +707,13 @@ export function buildGroupedGanttRows(
 
     if (hasChildren && !collapsedIds.has(item.id)) {
       visibleKids.forEach((child, idx) => {
-        emitItemSubtree(child, depth + 1, `${wbs}.${idx + 1}`, outletKey, rootKind, rootCategory);
+        emitItemSubtree(child, depth + 1, `${wbs}.${idx + 1}`, rootKind, rootCategory);
       });
     }
   };
 
   let outletIdx = 0;
-  for (const outletMeta of SCHEDULE_OUTLETS) {
+  for (const outletMeta of SELECTABLE_SCHEDULE_OUTLETS) {
     const kindMap = byOutlet.get(outletMeta.key);
     if (!kindMap || kindMap.size === 0) continue;
 
@@ -685,7 +820,7 @@ export function buildGroupedGanttRows(
         if (collapsedIds.has(catGroupId)) continue;
 
         catItems.forEach((rootItem, itemIdx) => {
-          emitItemSubtree(rootItem, 3, `${catWbs}.${itemIdx + 1}`, outletMeta.key, kind, catKey);
+          emitItemSubtree(rootItem, 3, `${catWbs}.${itemIdx + 1}`, kind, catKey);
         });
       }
     }

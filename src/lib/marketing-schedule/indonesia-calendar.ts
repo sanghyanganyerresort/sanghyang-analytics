@@ -1,5 +1,5 @@
 /**
- * Kalender Libur Nasional, Cuti Bersama, Momen Marketing/Komersial, dan Musim Wisata Indonesia (2026-2036, komersial 2025-2040).
+ * Kalender Libur Nasional, Cuti Bersama, dan Musim Wisata Indonesia (2026-2036).
  * Modul murni deterministik:
  * - 2026: SKB 3 Menteri resmi.
  * - 2027: selaras dengan `src/lib/forecast/calendar-features.ts`.
@@ -9,7 +9,7 @@
  */
 import { addIsoDays, dayOfWeekUtc } from "@/lib/forecast/calendar-features";
 
-export type IndonesiaCalendarCategory = "national" | "cuti" | "commercial" | "seasonal";
+export type IndonesiaCalendarCategory = "national" | "cuti" | "seasonal";
 
 export interface IndonesiaCalendarEvent {
   id: string;
@@ -120,7 +120,7 @@ function buildFixedAndEasterHolidays(year: number): RawDatedEvent[] {
     {
       date: `${year}-08-17`,
       name: `Hari Kemerdekaan RI ke-${hutKe}`,
-      shortLabel: "HUT RI 17 Agu",
+      shortLabel: "HUT RI",
       category: "national",
       marketingHint: `Kampanye Kemerdekaan RI ke-${hutKe}, promo angka 17/${hutKe} & lomba resort.`,
     },
@@ -161,7 +161,7 @@ const NATIONAL_AND_CUTI_EVENTS: readonly RawDatedEvent[] = [
   { date: "2026-05-31", name: "Hari Raya Waisak 2570 BE", shortLabel: "Waisak", category: "national", marketingHint: "Long weekend akhir Mei hingga 1 Juni." },
   { date: "2026-06-01", name: "Hari Lahir Pancasila", shortLabel: "Pancasila", category: "national", marketingHint: "Hari libur Senin (long weekend); promo perpanjangan inap." },
   { date: "2026-06-16", name: "Tahun Baru Islam 1448 H (1 Muharram)", shortLabel: "Tahun Baru Islam", category: "national", marketingHint: "Bertepatan awal libur sekolah tengah tahun." },
-  { date: "2026-08-17", name: "Hari Kemerdekaan RI ke-81", shortLabel: "HUT RI 17 Agu", category: "national", marketingHint: "Long weekend Kemerdekaan (Sabtu-Senin); promo angka 17/81 & lomba resort." },
+  { date: "2026-08-17", name: "Hari Kemerdekaan RI ke-81", shortLabel: "HUT RI", category: "national", marketingHint: "Long weekend Kemerdekaan (Sabtu-Senin); promo angka 17/81 & lomba resort." },
   { date: "2026-08-25", name: "Maulid Nabi Muhammad SAW", shortLabel: "Maulid Nabi", category: "national", marketingHint: "Promo midweek & paket outing korporat Agustus." },
   { date: "2026-12-24", name: "Cuti Bersama Hari Raya Natal", shortLabel: "Cuti Natal", category: "cuti", marketingHint: "Christmas Eve dinner & puncak musim Nataru." },
   { date: "2026-12-25", name: "Hari Raya Natal", shortLabel: "Natal", category: "national", marketingHint: "Long weekend Natal 4 hari; paket Natal & family dining." },
@@ -184,7 +184,7 @@ const NATIONAL_AND_CUTI_EVENTS: readonly RawDatedEvent[] = [
   { date: "2027-06-01", name: "Hari Lahir Pancasila", shortLabel: "Pancasila", category: "national", marketingHint: "Promo awal Juni menjelang libur sekolah." },
   { date: "2027-06-06", name: "Tahun Baru Islam 1449 H (1 Muharram)", shortLabel: "Tahun Baru Islam", category: "national", marketingHint: "Akhir pekan Juni sebelum puncak liburan sekolah." },
   { date: "2027-08-15", name: "Maulid Nabi Muhammad SAW", shortLabel: "Maulid Nabi", category: "national", marketingHint: "Rangkaian pekan Kemerdekaan & Maulid." },
-  { date: "2027-08-17", name: "Hari Kemerdekaan RI ke-82", shortLabel: "HUT RI 17 Agu", category: "national", marketingHint: "Kampanye Kemerdekaan sepanjang Agustus." },
+  { date: "2027-08-17", name: "Hari Kemerdekaan RI ke-82", shortLabel: "HUT RI", category: "national", marketingHint: "Kampanye Kemerdekaan sepanjang Agustus." },
   { date: "2027-12-24", name: "Cuti Bersama Hari Raya Natal", shortLabel: "Cuti Natal", category: "cuti", marketingHint: "Long weekend Natal 3 hari & puncak Nataru." },
   { date: "2027-12-25", name: "Hari Raya Natal", shortLabel: "Natal", category: "national", marketingHint: "Christmas dining & paket liburan akhir tahun." },
 
@@ -285,8 +285,8 @@ const NATIONAL_AND_CUTI_EVENTS: readonly RawDatedEvent[] = [
   { date: "2034-03-22", name: "Tahun Baru Islam 1456 H (1 Muharram, Estimasi)", shortLabel: "1 Muharram", category: "national", marketingHint: "Rangkaian 2 hari libur nasional Nyepi-Muharram.", isProjection: true },
   { date: "2034-05-03", name: "Hari Raya Waisak 2578 BE (Estimasi)", shortLabel: "Waisak", category: "national", marketingHint: "Dekat Hari Buruh (1 Mei); tawarkan paket panjang awal Mei.", isProjection: true },
   { date: "2034-05-30", name: "Maulid Nabi Muhammad SAW (Estimasi)", shortLabel: "Maulid Nabi", category: "national", marketingHint: "Menghubungkan akhir Mei dengan Hari Lahir Pancasila (1 Jun).", isProjection: true },
-  { date: "2034-10-10", name: "Isra Mikraj Nabi Muhammad SAW (Estimasi)", shortLabel: "Isra Mikraj", category: "national", marketingHint: "Bertepatan Promo 10.10; dorong direct booking.", isProjection: true },
-  { date: "2034-12-12", name: "Hari Raya Idul Fitri 1456 H (Estimasi Hari 1)", shortLabel: "Idul Fitri 1", category: "national", marketingHint: "Lebaran bertepatan Harbolnas 12.12 membuka puncak Desember.", isProjection: true },
+  { date: "2034-10-10", name: "Isra Mikraj Nabi Muhammad SAW (Estimasi)", shortLabel: "Isra Mikraj", category: "national", marketingHint: "Libur pertengahan Oktober; dorong paket menginap & direct booking.", isProjection: true },
+  { date: "2034-12-12", name: "Hari Raya Idul Fitri 1456 H (Estimasi Hari 1)", shortLabel: "Idul Fitri 1", category: "national", marketingHint: "Puncak Lebaran membuka rangkaian liburan Desember 2034.", isProjection: true },
   { date: "2034-12-13", name: "Hari Raya Idul Fitri 1456 H (Estimasi Hari 2)", shortLabel: "Idul Fitri 2", category: "national", marketingHint: "Libur keluarga Lebaran pertengahan Desember.", isProjection: true },
   { date: "2034-12-14", name: "Cuti Bersama Idul Fitri 1456 H (Estimasi)", shortLabel: "Cuti Lebaran", category: "cuti", marketingHint: "Perpanjangan cuti Lebaran Desember 2034.", isProjection: true },
   { date: "2034-12-15", name: "Cuti Bersama Idul Fitri 1456 H (Estimasi)", shortLabel: "Cuti Lebaran", category: "cuti", marketingHint: "Menyambung akhir pekan langsung ke musim Nataru.", isProjection: true },
@@ -382,285 +382,6 @@ const SEASONAL_SPANS: readonly Omit<IndonesiaCalendarEvent, "id">[] = [
   { date: "2036-12-18", endDate: "2036-12-31", name: "Musim Nataru & Libur Sekolah Akhir Tahun", shortLabel: "Musim Nataru", category: "seasonal", marketingHint: "Puncak akhir tahun 2036." },
 ];
 
-/** Hitung tanggal Jumat ke-4 bulan November (Black Friday) secara dinamis untuk tahun mana pun. */
-function fourthFridayOfNovember(year: number): string {
-  const nov1Dow = dayOfWeekUtc(`${year}-11-01`);
-  // 5 = Jumat
-  const firstFriday = 1 + ((5 - nov1Dow + 7) % 7);
-  const fourthFriday = firstFriday + 21;
-  return `${year}-11-${String(fourthFriday).padStart(2, "0")}`;
-}
-
-/** Momen komersial & umum tahunan Indonesia yang relevan untuk marketing hotel, F&B, bar, dan spa (berlaku hingga 2040). */
-function buildAnnualCommercialEvents(year: number): IndonesiaCalendarEvent[] {
-  const y = String(year);
-  const blackFriday = fourthFridayOfNovember(year);
-  const defs: Array<{ mmdd: string; endMmdd?: string; slug: string; name: string; shortLabel: string; hint: string }> = [
-    {
-      mmdd: "02-02",
-      slug: "promo-0202",
-      name: "Promo Tanggal Kembar 2.2",
-      shortLabel: "2.2 Sale",
-      hint: "Flash sale direct booking kamar Februari & voucher F&B.",
-    },
-    {
-      mmdd: "02-14",
-      slug: "valentine",
-      name: "Hari Valentine",
-      shortLabel: "Valentine",
-      hint: "Romantic sunset dinner Sunset Grill, couple spa D'Spa & dekorasi kamar romantis.",
-    },
-    {
-      mmdd: "03-03",
-      slug: "promo-0303",
-      name: "Promo Tanggal Kembar 3.3",
-      shortLabel: "3.3 Sale",
-      hint: "Promo early bird kamar & voucher kuliner Maret.",
-    },
-    {
-      mmdd: "03-08",
-      slug: "womens-day",
-      name: "Hari Perempuan Internasional",
-      shortLabel: "Women's Day",
-      hint: "Promo khusus tamu wanita di D'Spa, afternoon tea D'Bistro & ladies night DBC/D'Bar.",
-    },
-    {
-      mmdd: "04-04",
-      slug: "promo-0404",
-      name: "Promo Tanggal Kembar 4.4",
-      shortLabel: "4.4 Sale",
-      hint: "Flash sale staycation akhir pekan & paket spa April.",
-    },
-    {
-      mmdd: "04-21",
-      slug: "kartini",
-      name: "Hari Kartini",
-      shortLabel: "Hari Kartini",
-      hint: "Diskon treatment D'Spa, kuliner nusantara D'Bistro & paket staycation keluarga.",
-    },
-    {
-      mmdd: "04-22",
-      slug: "hari-bumi",
-      name: "Hari Bumi",
-      shortLabel: "Hari Bumi",
-      hint: "Kampanye wisata pantai bersih Anyer, menu bahan lokal & aktivitas ramah lingkungan.",
-    },
-    {
-      mmdd: "05-02",
-      slug: "hardiknas",
-      name: "Hari Pendidikan Nasional",
-      shortLabel: "Hardiknas",
-      hint: "Penawaran outing sekolah/kampus & paket MICE Banquet.",
-    },
-    {
-      mmdd: "05-05",
-      slug: "promo-0505",
-      name: "Promo Tanggal Kembar 5.5",
-      shortLabel: "5.5 Sale",
-      hint: "Flash sale kamar long weekend Mei & paket BBQ Sunset Grill.",
-    },
-    {
-      mmdd: "05-20",
-      slug: "harkitnas",
-      name: "Hari Kebangkitan Nasional",
-      shortLabel: "Harkitnas",
-      hint: "Paket gathering instansi, corporate meeting Banquet & promo weekday.",
-    },
-    {
-      mmdd: "06-05",
-      slug: "hari-lingkungan-hidup",
-      name: "Hari Lingkungan Hidup Sedunia",
-      shortLabel: "Lingkungan Hidup",
-      hint: "Aksi bersih pantai resort, konten keberlanjutan & aktivitas edukatif keluarga.",
-    },
-    {
-      mmdd: "06-06",
-      slug: "promo-0606",
-      name: "Promo Tanggal Kembar 6.6",
-      shortLabel: "6.6 Sale",
-      hint: "Early bird libur sekolah tengah tahun untuk kamar & family dining.",
-    },
-    {
-      mmdd: "06-21",
-      slug: "hari-yoga",
-      name: "Hari Yoga Internasional",
-      shortLabel: "Hari Yoga",
-      hint: "Sunrise beach yoga, paket wellness D'Spa & healthy drink D'Bistro.",
-    },
-    {
-      mmdd: "07-07",
-      slug: "promo-0707",
-      name: "Promo Tanggal Kembar 7.7",
-      shortLabel: "7.7 Sale",
-      hint: "Gelombang kedua promo liburan sekolah & paket day-use pantai.",
-    },
-    {
-      mmdd: "07-23",
-      slug: "hari-anak",
-      name: "Hari Anak Nasional",
-      shortLabel: "Hari Anak",
-      hint: "Kids event akhir pekan, menu anak gratis & paket menginap keluarga.",
-    },
-    {
-      mmdd: "08-08",
-      slug: "promo-0808",
-      name: "Promo Tanggal Kembar 8.8",
-      shortLabel: "8.8 Sale",
-      hint: "Promo pembuka bulan Kemerdekaan untuk kamar, F&B & spa.",
-    },
-    {
-      mmdd: "08-14",
-      slug: "hari-pramuka",
-      name: "Hari Pramuka",
-      shortLabel: "Hari Pramuka",
-      hint: "Penawaran outbound, team building pantai & aktivitas grup sekolah/komunitas.",
-    },
-    {
-      mmdd: "09-04",
-      slug: "hari-pelanggan",
-      name: "Hari Pelanggan Nasional",
-      shortLabel: "Hari Pelanggan",
-      hint: "Apresiasi tamu loyal, voucher repeat stay & bonus welcome drink/snack.",
-    },
-    {
-      mmdd: "09-09",
-      slug: "promo-0909",
-      name: "Promo Tanggal Kembar 9.9",
-      shortLabel: "9.9 Sale",
-      hint: "Flash sale weekday staycation September & promo paket F&B.",
-    },
-    {
-      mmdd: "09-27",
-      slug: "hari-pariwisata",
-      name: "Hari Pariwisata Dunia",
-      shortLabel: "Hari Pariwisata",
-      hint: "Kampanye konten wisata pantai Anyer & paket pengalaman resort.",
-    },
-    {
-      mmdd: "10-01",
-      slug: "hari-kopi",
-      name: "Hari Kopi Internasional",
-      shortLabel: "Hari Kopi",
-      hint: "Promo kopi spesial D'Bistro, bundling pastry & konten edukasi racikan kopi.",
-    },
-    {
-      mmdd: "10-02",
-      slug: "hari-batik",
-      name: "Hari Batik Nasional",
-      shortLabel: "Hari Batik",
-      hint: "Promo tamu berbaju batik di restoran & acara budaya akhir pekan.",
-    },
-    {
-      mmdd: "10-04",
-      slug: "hut-banten",
-      name: "Hari Jadi Provinsi Banten",
-      shortLabel: "HUT Banten",
-      hint: "Promo KTP Banten, kuliner khas Banten di D'Bistro/Sunset Grill & paket instansi daerah.",
-    },
-    {
-      mmdd: "10-10",
-      slug: "promo-1010",
-      name: "Promo Tanggal Kembar 10.10",
-      shortLabel: "10.10 Sale",
-      hint: "Flash sale direct booking kamar & voucher F&B terbatas.",
-    },
-    {
-      mmdd: "10-22",
-      slug: "hari-santri",
-      name: "Hari Santri Nasional",
-      shortLabel: "Hari Santri",
-      hint: "Paket rombongan edukasi, kuliner keluarga & promo halal dining.",
-    },
-    {
-      mmdd: "10-28",
-      slug: "sumpah-pemuda",
-      name: "Hari Sumpah Pemuda",
-      shortLabel: "Sumpah Pemuda",
-      hint: "Paket hangout & karaoke grup muda di D'Bar dan Dragon Beach Club.",
-    },
-    {
-      mmdd: "10-31",
-      slug: "halloween",
-      name: "Halloween Night",
-      shortLabel: "Halloween",
-      hint: "Event DJ/live music tematik Dragon Beach Club, cocktail spesial & paket kamar.",
-    },
-    {
-      mmdd: "11-10",
-      slug: "hari-pahlawan",
-      name: "Hari Pahlawan",
-      shortLabel: "Hari Pahlawan",
-      hint: "Promo tematik November & paket gathering korporat.",
-    },
-    {
-      mmdd: "11-11",
-      slug: "harbolnas-1111",
-      name: "Harbolnas 11.11",
-      shortLabel: "11.11 Sale",
-      hint: "Flash sale voucher kamar & F&B untuk mengisi okupansi sebelum Nataru.",
-    },
-    {
-      mmdd: "11-12",
-      slug: "hari-ayah-kesehatan",
-      name: "Hari Ayah Nasional & Hari Kesehatan",
-      shortLabel: "Hari Ayah",
-      hint: "Paket family grill untuk Ayah, hot spring aquamedic & wellness D'Spa.",
-    },
-    {
-      mmdd: "11-25",
-      slug: "hari-guru",
-      name: "Hari Guru Nasional",
-      shortLabel: "Hari Guru",
-      hint: "Apresiasi khusus pendidik, promo makan keluarga & paket outing sekolah.",
-    },
-    {
-      mmdd: blackFriday.slice(5),
-      slug: "black-friday",
-      name: "Black Friday & Cyber Weekend",
-      shortLabel: "Black Friday",
-      hint: "Promo direct booking website & early bird liburan akhir tahun.",
-    },
-    {
-      mmdd: "12-12",
-      slug: "harbolnas-1212",
-      name: "Harbolnas 12.12",
-      shortLabel: "12.12 Sale",
-      hint: "Gelombang terakhir promo booking Nataru & voucher hadiah akhir tahun.",
-    },
-    {
-      mmdd: "12-22",
-      slug: "hari-ibu",
-      name: "Hari Ibu Nasional",
-      shortLabel: "Hari Ibu",
-      hint: "Paket D'Spa untuk Ibu, family dinner Sunset Grill & D'Bistro.",
-    },
-    {
-      mmdd: "12-26",
-      slug: "boxing-day",
-      name: "Boxing Day / Libur Pasca Natal",
-      shortLabel: "Pasca Natal",
-      hint: "Promo perpanjangan inap menuju Tahun Baru, voucher belanja & sunset BBQ.",
-    },
-    {
-      mmdd: "12-31",
-      slug: "nye",
-      name: "Malam Tahun Baru (NYE)",
-      shortLabel: "Malam Tahun Baru",
-      hint: "NYE Gala Dinner, countdown party Dragon Beach Club & paket kamar wajib gala.",
-    },
-  ];
-
-  return defs.map((d) => ({
-    id: `cal:${y}:${d.slug}`,
-    date: `${y}-${d.mmdd}`,
-    endDate: `${y}-${d.endMmdd ?? d.mmdd}`,
-    name: d.name,
-    shortLabel: d.shortLabel,
-    category: "commercial" as const,
-    marketingHint: d.hint,
-  }));
-}
-
 const ALL_NATIONAL_CUTI_BY_DATE = new Map<string, IndonesiaCalendarEvent[]>();
 const ALL_NATIONAL_CUTI_LIST: IndonesiaCalendarEvent[] = NATIONAL_AND_CUTI_EVENTS.map((e, idx) => {
   const ev: IndonesiaCalendarEvent = {
@@ -706,27 +427,19 @@ const SEASONAL_LIST: IndonesiaCalendarEvent[] = SEASONAL_SPANS.map((s, idx) => (
 const CATEGORY_PRIORITY: Record<IndonesiaCalendarCategory, number> = {
   national: 0,
   cuti: 1,
-  commercial: 2,
-  seasonal: 3,
+  seasonal: 2,
 };
 
 /**
- * Mengambil seluruh peristiwa kalender Indonesia (Libur Nasional, Cuti Bersama, Momen Komersial/Marketing,
- * dan Musim Wisata) yang bersinggungan dengan rentang `[fromIso, toIso]` (mendukung penuh 2025 s.d. 2040).
+ * Mengambil seluruh peristiwa kalender Indonesia (Libur Nasional, Cuti Bersama, dan Musim Wisata)
+ * yang bersinggungan dengan rentang `[fromIso, toIso]`.
  */
 export function getIndonesiaCalendarEvents(
   fromIso: string,
   toIso: string,
   enabledCategories?: ReadonlySet<IndonesiaCalendarCategory>,
 ): IndonesiaCalendarEvent[] {
-  const startYear = Math.max(2025, Number(fromIso.slice(0, 4)));
-  const endYear = Math.min(2040, Number(toIso.slice(0, 4)));
-  const commercial: IndonesiaCalendarEvent[] = [];
-  for (let y = startYear; y <= endYear; y++) {
-    commercial.push(...buildAnnualCommercialEvents(y));
-  }
-
-  const combined = [...ALL_NATIONAL_CUTI_LIST, ...commercial, ...SEASONAL_LIST];
+  const combined = [...ALL_NATIONAL_CUTI_LIST, ...SEASONAL_LIST];
   return combined
     .filter((ev) => {
       if (enabledCategories && !enabledCategories.has(ev.category)) return false;
@@ -766,7 +479,7 @@ export function buildCalendarDayMarkersMap(
     const dow = dayOfWeekUtc(d);
     const isWeekend = dow === 0 || dow === 6;
     const dayEvents = (byDay.get(d) ?? []).sort((a, b) => CATEGORY_PRIORITY[a.category] - CATEGORY_PRIORITY[b.category]);
-    // Prioritaskan event 1 hari (national/cuti/commercial) sebagai primaryEvent agar bar musim tidak menutupi hari libur.
+    // Prioritaskan event 1 hari (national/cuti) sebagai primaryEvent agar bar musim tidak menutupi hari libur.
     const primaryEvent = dayEvents.find((e) => e.category !== "seasonal") ?? dayEvents[0] ?? null;
     map.set(d, {
       iso: d,

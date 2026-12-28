@@ -1,7 +1,6 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
-import { getIndonesiaCalendarEvents } from "@/lib/marketing-schedule/indonesia-calendar";
 import type {
   MarketingScheduleItem,
   MarketingSchedulePayload,
@@ -14,7 +13,6 @@ vi.mock("next/navigation", () => ({
   useRouter: () => ({ refresh: () => {} }),
 }));
 
-import { HolidayStrip } from "./holiday-strip";
 import { MarketingGanttBoard } from "./marketing-gantt-board";
 import { ScheduleItemModal } from "./schedule-item-modal";
 
@@ -189,25 +187,46 @@ function makePayload(canEdit: boolean, todayIso = "2026-12-27"): MarketingSchedu
 }
 
 describe("MarketingGanttBoard SSR render, grouping multi-level, kolom 4-tingkat 10 tahun & RBAC UI", () => {
-  it("merender grouping baris 3-tingkat (Outlet -> Promo/Event -> Kategori -> Item & Sub-tugas), kontrol lipat 1-klik, dan isolasi stacking context", () => {
+  it("merender grouping baris 3-tingkat, tombol tunggal Tarik Data Sekarang, menyembunyikan item 100% selesai secara bawaan, serta menghapus summary, HolidayStrip, Kampanye Resort, dan Momen Marketing", () => {
     const html = renderToStaticMarkup(createElement(MarketingGanttBoard, { initialData: makePayload(true) }));
 
     expect(html).toContain("Jadwal Marketing");
     expect(html).toContain("2026 s.d. 2036");
     expect(html).toContain("Tambah Promo / Event");
-    expect(html).toContain("Sinkron Promo Sosmed");
+    expect(html).toContain("Tarik Data Sekarang");
+    expect(html).toContain("Promo/Event yang telah berlalu");
+    expect(html).not.toContain("Sinkron Promo Sosmed");
+    expect(html).not.toContain(">Muat Ulang<");
     expect(html).not.toContain("Mode Hanya Lihat");
 
-    // Level 0 Outlet, Level 1 Jenis (Promo & Event), Level 2 Kategori Kampanye, Level 3 Item & Level 4 Sub-tugas
+    // Kartu summary & blok Kalender Libur & Momen Marketing Indonesia dihapus (hanya Gantt chart + strip VHP baca-saja)
+    expect(html).not.toContain("Total Jadwal Terdaftar");
+    expect(html).not.toContain("Berjalan &amp; Persiapan");
+    expect(html).not.toContain("Terpantau dari Sosmed (2026+)");
+    expect(html).not.toContain("Momen Libur &amp; Marketing (30 Hari)");
+    expect(html).not.toContain("Kalender Libur &amp; Momen Marketing Indonesia");
+
+    // Duplikasi outlet "Kampanye Resort" dihapus (hanya 8 outlet aktif + Semua Outlet)
+    expect(html).not.toContain("Kampanye Resort");
+
+    // Bagian Momen Marketing & tanggal kembar e-commerce dihapus total
+    expect(html).not.toContain("Momen Marketing");
+    expect(html).not.toContain("2.2 Sale");
+    expect(html).not.toContain("11.11 Sale");
+    expect(html).not.toContain("12.12 Sale");
+
+    // Default menyembunyikan promo/event 100% selesai (wellnessEvent pada D'Spa) dan menyisakan yang belum 100% selesai
+    expect(html).not.toContain("Sesi Relaksasi Hari Ibu");
+    expect(html).not.toContain("D&#x27;Spa &amp; Hot Spring");
+
+    // Level 0 Outlet, Level 1 Jenis (Promo & Event), Level 2 Kategori Kampanye, Level 3 Item & Level 4 Sub-tugas (aktif < 100%)
     expect(html).toContain("Kamar &amp; Resort");
     expect(html).toContain("Sunset Grill");
     expect(html).toContain("D&#x27;Bistro");
-    expect(html).toContain("D&#x27;Spa &amp; Hot Spring");
     expect(html).toContain("Promo");
     expect(html).toContain("Event");
     expect(html).toContain("Paket Bundling");
     expect(html).toContain("Harga Spesial");
-    expect(html).toContain("Wellness &amp; Relaksasi");
     expect(html).toContain("Product Education");
     expect(html).toContain("Paket Bundling Libur Nataru 2026");
     expect(html).toContain("Desain Menu Malam Tahun Baru Sunset Grill");
@@ -225,6 +244,8 @@ describe("MarketingGanttBoard SSR render, grouping multi-level, kolom 4-tingkat 
     expect(html).toContain("z-0 isolate shrink-0 overflow-x-clip");
     expect(html).toContain("z-20 shrink-0 border-r border-cream-300 bg-white");
     expect(html).toContain("md:sticky md:left-0");
+    expect(html).toContain("sticky left-2.5 md:left-[calc(var(--gantt-left-pane)+10px)]");
+    expect(html).toContain('placeholder="Cari judul, kategori, VHP..."');
 
     // Lebar WBS diperbesar (640px) & tinggi header 5 baris tersinkron (156px)
     expect(html).toContain("width:640px");
@@ -235,7 +256,7 @@ describe("MarketingGanttBoard SSR render, grouping multi-level, kolom 4-tingkat 
     expect(html).not.toContain("—");
   });
 
-  it("merender header kolom 4-tingkat 10 tahun (2026..2036, Q1-Q4, Minggu, Hari) dan pita kalender 2 lajur menampilkan Hari Ibu tanpa tertelan klaster", () => {
+  it("merender header kolom 4-tingkat 10 tahun (2026..2036, Q1-Q4, Minggu, Hari) dengan Libur Nasional, Cuti Bersama, dan Musim Wisata tanpa Momen Marketing", () => {
     const html = renderToStaticMarkup(createElement(MarketingGanttBoard, { initialData: makePayload(true, "2026-12-27") }));
 
     // Preset kontrol kolom 10 tahun
@@ -260,48 +281,50 @@ describe("MarketingGanttBoard SSR render, grouping multi-level, kolom 4-tingkat 
     expect(html).toContain("Buka kuartal tahun 2028");
     expect(html).toContain("Lipat Q4 (Okt-Des)");
 
-    // Pita kalender 2 lajur saat Desember 2026 terbuka harian: Hari Ibu, Cuti Natal, Natal, Pasca Natal, Malam Tahun Baru, Tahun Baru semua tampil utuh!
-    expect(html).toContain(">Hari Ibu<");
+    // Pita kalender hanya menampilkan Libur Nasional & Cuti serta Musim Wisata (tanpa Momen Marketing/e-commerce)
+    expect(html).toContain("Libur Nasional &amp; Cuti");
+    expect(html).toContain("Musim Wisata &amp; Ramadhan");
+    expect(html).not.toContain("Momen Marketing");
     expect(html).toContain(">Cuti Natal<");
     expect(html).toContain(">Natal<");
-    expect(html).toContain(">Pasca Natal<");
-    expect(html).toContain(">Malam Tahun Baru<");
     expect(html).toContain(">Tahun Baru<");
+    expect(html).toContain(">Musim Nataru<");
     expect(html).toContain("Long Weekend");
   });
 
-  it("menyembunyikan tombol mutasi dan menampilkan Mode Hanya Lihat untuk akun GM baca-saja", () => {
+  it("menyembunyikan tombol mutasi, menampilkan Mode Hanya Lihat, dan tetap menyediakan tombol Tarik Data Sekarang untuk akun GM baca-saja", () => {
     const html = renderToStaticMarkup(createElement(MarketingGanttBoard, { initialData: makePayload(false) }));
 
     expect(html).toContain("Mode Hanya Lihat");
+    expect(html).toContain("Tarik Data Sekarang");
+    expect(html).toContain("Promo/Event yang telah berlalu");
     expect(html).not.toContain("Tambah Promo / Event");
     expect(html).not.toContain("Sinkron Promo Sosmed");
     expect(html).not.toContain("Tambah sub-tugas di bawah");
     expect(html).not.toContain("Tambah jadwal di ");
   });
 
-  it("merender HolidayStrip 10 tahun (2026..2036) dengan filter tahun, Hari Ibu 2026, Valentine, Idul Fitri, dan lencana Long Weekend", () => {
-    const html = renderToStaticMarkup(
-      createElement(HolidayStrip, {
-        events: getIndonesiaCalendarEvents("2026-01-01", "2036-12-31"),
-        todayIso: "2026-12-27",
-        rangeLabel: "2026 s.d. 2036",
-        canEdit: true,
-        onPlanPromoFromMoment: () => {},
-        onJumpToDate: () => {},
-      }),
-    );
+  it("menampilkan keadaan kosong informatif dengan CTA riwayat saat seluruh promo/event sudah 100% selesai", () => {
+    const base = makePayload(true);
+    const onlyCompleted: MarketingSchedulePayload = {
+      ...base,
+      items: [
+        makeItem({
+          id: "99999999-9999-4999-8999-999999999999",
+          outletKey: "all-outlets",
+          title: "Promo Historis Selesai",
+          status: "completed",
+          progressPct: 100,
+        }),
+      ],
+    };
+    const html = renderToStaticMarkup(createElement(MarketingGanttBoard, { initialData: onlyCompleted }));
 
-    expect(html).toContain("Kalender Libur &amp; Momen Marketing Indonesia");
-    expect(html).toContain("Semua Tahun");
-    expect(html).toContain("Tahun 2026");
-    expect(html).toContain(">2026<");
-    expect(html).toContain(">2036<");
-    expect(html).toContain("Hari Ibu Nasional");
-    expect(html).toContain("Hari Valentine");
-    expect(html).toContain("Idul Fitri");
-    expect(html).toContain("Long Weekend");
-    expect(html).toContain("Rencanakan Promo");
+    expect(html).toContain("Semua promo dan event saat ini sudah 100% selesai");
+    expect(html).toContain("Lihat Promo/Event yang telah berlalu (1)");
+    expect(html).not.toContain("Kampanye Resort");
+    expect(html).not.toContain("Buka Semua");
+    expect(html).not.toContain("Ke Outlet");
     expect(html).not.toContain("—");
   });
 
@@ -335,6 +358,7 @@ describe("MarketingGanttBoard SSR render, grouping multi-level, kolom 4-tingkat 
     expect(promoCreateHtml).toContain("Potongan Harga");
     expect(promoCreateHtml).toContain("Paket Bundling");
     expect(promoCreateHtml).not.toContain("Wellness &amp; Relaksasi");
+    expect(promoCreateHtml).not.toContain("Kampanye Resort");
 
     const eventItem = makeItem({
       id: "55555555-5555-4555-8555-555555555555",
@@ -779,7 +803,8 @@ describe("MarketingGanttBoard SSR render, grouping multi-level, kolom 4-tingkat 
     );
 
     expect(html).toContain("VHP Cloud (Baca-Saja): 2 tipe kamar · 3 menu aktif");
-    expect(html).toContain("Cari judul, kategori, menu/kamar VHP, PIC...");
+    expect(html).toContain('placeholder="Cari judul, kategori, VHP..."');
+    expect(html).toContain('aria-label="Cari judul, kategori, menu atau kamar VHP, PIC, atau kanal"');
     expect(html).toContain("VHP: SRD +1");
     expect(html).toContain("Sanghyang Resort Deluxe");
     expect(html).toContain("Grilled Snapper Platter");

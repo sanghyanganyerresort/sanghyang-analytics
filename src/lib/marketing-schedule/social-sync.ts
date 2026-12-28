@@ -14,6 +14,7 @@ import { classifyCampaignCategory, type CampaignCategoryKey } from "./campaign-c
 import {
   isSafePublicHttpUrl,
   isScheduleOutletKey,
+  normalizeScheduleOutletKey,
   type ScheduleOutletKey,
   type ScheduleSourcePlatform,
   type ScheduleStatus,
@@ -148,7 +149,7 @@ function slugifyTitle(title: string): string {
 
 function mapSocialPromoEventOutlet(outletName: string, contextText = ""): ScheduleOutletKey {
   const trimmed = outletName.trim().toLowerCase();
-  if (isScheduleOutletKey(trimmed)) return trimmed;
+  if (isScheduleOutletKey(trimmed)) return normalizeScheduleOutletKey(trimmed);
   if (/sunset\s*grill/i.test(outletName)) return "sunset-grill";
   if (/dragon\s*beach\s*club|\bdbc\b/i.test(outletName)) {
     // Kasir bersama Dragon Beach Club (Indoor) mencakup promo D'Bar & Karaoke; pisahkan lewat kata kunci judul/catatan.
@@ -160,7 +161,6 @@ function mapSocialPromoEventOutlet(outletName: string, contextText = ""): Schedu
   if (/d['’`]?\s*spa|hot\s*spring|aquamedic/i.test(outletName)) return "dspa";
   if (/banquet|mice|meeting/i.test(outletName)) return "banquet";
   if (/sport|souvenir|recreation|aktivitas/i.test(outletName)) return "sport-recreation";
-  if (/all|semua/i.test(outletName)) return "all-outlets";
   return "resort";
 }
 
@@ -409,20 +409,28 @@ function buildCollectedResult(params: {
   for (const row of reconciled) {
     const span = promoSpan(row);
     const startDate = span.from;
-    const endDate = span.to >= span.from ? span.to : span.from;
-    if (!ISO_DAY_RE.test(startDate) || !ISO_DAY_RE.test(endDate)) continue;
-    if (endDate < params.sinceIso) continue;
+    const rawEndDate = span.to >= span.from ? span.to : span.from;
+    if (!ISO_DAY_RE.test(startDate) || !ISO_DAY_RE.test(rawEndDate)) continue;
 
     const title = cleanBoundedText(row.title, 200);
     if (!title) continue;
 
-    const outletKey: ScheduleOutletKey = isScheduleOutletKey(row.outlet) ? row.outlet : "resort";
+    const outletKey: ScheduleOutletKey = isScheduleOutletKey(row.outlet)
+      ? normalizeScheduleOutletKey(row.outlet)
+      : "resort";
     const sourceUrl = sanitizeHttpUrl(row.url);
     const lifecycle = promoLifecycle(span, params.today, {
       status: row.status,
       origin: row.origin,
       hasExplicitEnd: Boolean(row.end),
     });
+    // Kartu penawaran situs resmi yang masih aktif tanpa tanggal berakhir tetap berjalan sampai hari ini
+    // agar batang Gantt tidak berhenti di tanggal crawl sebelumnya sambil berstatus aktif 50%.
+    const endDate =
+      row.origin === "situs" && !row.end && lifecycle === "aktif" && rawEndDate < params.today
+        ? params.today
+        : rawEndDate;
+    if (endDate < params.sinceIso) continue;
 
     prepared.push({ row, outletKey, startDate, endDate, title, sourceUrl, lifecycle });
   }

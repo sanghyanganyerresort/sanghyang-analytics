@@ -27,14 +27,15 @@ import {
   classifyCampaignCategory,
   isCampaignCategory,
   isSafePublicHttpUrl,
+  normalizeScheduleOutletKey,
   resolveCampaignGroupKind,
   SCHEDULE_CHANNEL_SUGGESTIONS,
   SCHEDULE_ITEM_KINDS,
   SCHEDULE_ITEM_KIND_LABELS,
-  SCHEDULE_OUTLETS,
   SCHEDULE_OUTLET_MAP,
   SCHEDULE_STATUSES,
   SCHEDULE_STATUS_LABELS,
+  SELECTABLE_SCHEDULE_OUTLETS,
   type AdoptSocialParentInput,
   type CampaignCategoryKey,
   type CreateScheduleItemInput,
@@ -90,7 +91,7 @@ export interface ScheduleItemModalProps {
   vhpCatalogError?: string | null;
   onReloadVhpCatalog?: () => Promise<void> | void;
   onClose: () => void;
-  onSaved: (message: string) => Promise<void> | void;
+  onSaved: (message: string, meta?: { movedToHistory?: boolean }) => Promise<void> | void;
   onAdoptedForEdit: (
     savedItem: MarketingScheduleItem,
     message: string,
@@ -208,7 +209,7 @@ function buildAdoptParentPayload(
   });
   return {
     sourceRef: (parent.sourceRef && parent.sourceRef.trim().length > 0 ? parent.sourceRef : parent.id).slice(0, 240),
-    outletKey: parent.outletKey,
+    outletKey: normalizeScheduleOutletKey(parent.outletKey),
     itemKind: adoptKind,
     campaignCategory: resolvedCategory,
     vhpTargets: vhpTargetsOverride ?? (parent.vhpTargets ? [...parent.vhpTargets] : []),
@@ -370,9 +371,9 @@ function ScheduleItemModalInner({
     return initialEffectiveGroupKind === "event" ? "acara_live_music" : defaultCategoryForKind(initialItemKind);
   });
   const [outletKey, setOutletKey] = useState<ScheduleOutletKey>(() => {
-    if (detailItem) return detailItem.outletKey;
-    if (initialParent) return initialParent.outletKey;
-    return initialPrefill?.outletKey ?? defaultOutletKey;
+    if (detailItem) return normalizeScheduleOutletKey(detailItem.outletKey);
+    if (initialParent) return normalizeScheduleOutletKey(initialParent.outletKey);
+    return normalizeScheduleOutletKey(initialPrefill?.outletKey ?? defaultOutletKey);
   });
   const [startDate, setStartDate] = useState(() => {
     if (detailItem) return detailItem.startDate;
@@ -549,6 +550,22 @@ function ScheduleItemModalInner({
     setStatus(nextStatus);
     if (nextStatus === "completed" && progressPct < 100) {
       setProgressPct(100);
+    } else if (status === "completed" && nextStatus !== "completed" && progressPct === 100) {
+      setProgressPct(nextStatus === "planned" ? 0 : 50);
+    }
+  }
+
+  function handleProgressChange(nextPct: number) {
+    const clamped = Number.isFinite(nextPct) ? Math.min(100, Math.max(0, Math.round(nextPct))) : 0;
+    setProgressPct(clamped);
+    if (clamped === 100 && status !== "completed" && status !== "cancelled") {
+      setStatus("completed");
+    } else if (clamped < 100 && status === "completed") {
+      if (clamped === 0 && todayIso < startDate) {
+        setStatus("planned");
+      } else {
+        setStatus(todayIso >= startDate && todayIso <= endDate ? "active" : "in_progress");
+      }
     }
   }
 
@@ -655,7 +672,12 @@ function ScheduleItemModalInner({
           setErrorMsg(body.error ?? "Gagal menyimpan perubahan jadwal.");
           return;
         }
-        await onSaved(`Perubahan "${trimmedTitle}" berhasil disimpan.`);
+        const finalPct = Math.min(100, Math.max(0, Math.round(progressPct)));
+        const isRootCompletedSave =
+          !detailItem.parentId && descendantCount === 0 && (status === "completed" || finalPct >= 100);
+        await onSaved(`Perubahan "${trimmedTitle}" berhasil disimpan.`, {
+          movedToHistory: isRootCompletedSave,
+        });
       } else {
         const createBody: CreateScheduleItemInput = {
           parentId: adoptingVirtualParent ? null : parentId || null,
@@ -689,10 +711,14 @@ function ScheduleItemModalInner({
           setErrorMsg(body.error ?? "Gagal menambahkan jadwal baru.");
           return;
         }
+        const finalPct = Math.min(100, Math.max(0, Math.round(progressPct)));
+        const isRootCompletedSave =
+          !adoptingVirtualParent && !parentId && (status === "completed" || finalPct >= 100);
         await onSaved(
           adoptingVirtualParent
             ? `Sub-tugas "${trimmedTitle}" ditambahkan di bawah "${adoptingVirtualParent.title}".`
             : `Jadwal "${trimmedTitle}" berhasil ditambahkan.`,
+          { movedToHistory: isRootCompletedSave },
         );
       }
     } catch {
@@ -873,7 +899,7 @@ function ScheduleItemModalInner({
                 <div>
                   <dt className="text-xs font-bold uppercase tracking-wide text-navy-500">Outlet</dt>
                   <dd className="mt-0.5 text-sm font-semibold text-navy-900">
-                    {SCHEDULE_OUTLET_MAP[detailItem.outletKey].label}
+                    {SCHEDULE_OUTLET_MAP[normalizeScheduleOutletKey(detailItem.outletKey)].label}
                   </dd>
                 </div>
                 <div>
@@ -884,7 +910,7 @@ function ScheduleItemModalInner({
                 </div>
                 <div>
                   <dt className="text-xs font-bold uppercase tracking-wide text-navy-500">Periode &amp; Durasi</dt>
-                  <dd className="mt-0.5 text-sm font-semibold tabular-nums text-navy-900">
+                  <dd className="mt-0.5 text-sm font-semibold text-navy-900">
                     {`${rangeText(detailItem.startDate, detailItem.endDate)} (${inclusiveDurationDays(detailItem.startDate, detailItem.endDate)} hari)`}
                   </dd>
                 </div>
@@ -1143,7 +1169,7 @@ function ScheduleItemModalInner({
                     onChange={(e) => setOutletKey(e.target.value as ScheduleOutletKey)}
                     className="mt-1.5 h-11 w-full rounded-xl border border-cream-300 bg-white px-3 text-sm font-semibold text-navy-900 focus:border-navy-800 focus:outline-none"
                   >
-                    {SCHEDULE_OUTLETS.map((o) => (
+                    {SELECTABLE_SCHEDULE_OUTLETS.map((o) => (
                       <option key={o.key} value={o.key}>
                         {o.label}
                       </option>
@@ -1291,7 +1317,7 @@ function ScheduleItemModalInner({
                       step={5}
                       aria-label="Geser progres penyelesaian"
                       value={progressPct}
-                      onChange={(e) => setProgressPct(Number(e.target.value))}
+                      onChange={(e) => handleProgressChange(Number(e.target.value))}
                       className="h-2 flex-1 cursor-pointer accent-navy-900"
                     />
                     <input
@@ -1300,10 +1326,7 @@ function ScheduleItemModalInner({
                       min={0}
                       max={100}
                       value={progressPct}
-                      onChange={(e) => {
-                        const n = Number(e.target.value);
-                        setProgressPct(Number.isFinite(n) ? Math.min(100, Math.max(0, Math.round(n))) : 0);
-                      }}
+                      onChange={(e) => handleProgressChange(Number(e.target.value))}
                       className="h-10 w-18 rounded-xl border border-cream-300 bg-white px-2.5 text-right text-sm font-bold tabular-nums text-navy-900"
                     />
                   </div>

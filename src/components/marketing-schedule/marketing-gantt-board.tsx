@@ -1,15 +1,14 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import {
   AlertTriangle,
   CalendarDays,
-  CalendarRange,
   Columns2,
   Crosshair,
   Database,
   Eye,
-  GitBranch,
+  History,
   LayoutList,
   Loader2,
   Minus,
@@ -32,8 +31,8 @@ import {
   computeHierarchicalDateX,
   createDefaultColumnExpansion,
   expandAllYears,
-  expandDateIntoView,
   expandQuarterWeeks,
+  summarizeScheduleCompletion,
   toggleExpandedQuarter,
   toggleExpandedWeek,
   toggleExpandedYear,
@@ -46,7 +45,6 @@ import {
 import {
   buildCalendarDayMarkersMap,
   getIndonesiaCalendarEvents,
-  getUpcomingIndonesiaMoments,
   isLongWeekendDay,
   type CalendarDayMarkers,
   type IndonesiaCalendarCategory,
@@ -57,10 +55,10 @@ import {
   EVENT_CAMPAIGN_CATEGORIES,
   PROMO_CAMPAIGN_CATEGORIES,
   SCHEDULE_ITEM_KIND_LABELS,
-  SCHEDULE_OUTLETS,
   SCHEDULE_OUTLET_MAP,
   SCHEDULE_STATUSES,
   SCHEDULE_STATUS_LABELS,
+  SELECTABLE_SCHEDULE_OUTLETS,
   campaignCategoriesForKind,
   type CampaignCategoryKey,
   type CampaignGroupKind,
@@ -72,7 +70,6 @@ import {
   type VhpCampaignCatalog,
 } from "@/lib/marketing-schedule/types";
 import { cn } from "@/lib/utils";
-import { HolidayStrip } from "./holiday-strip";
 import {
   ScheduleItemModal,
   type ScheduleModalState,
@@ -104,14 +101,12 @@ const WBS_COMPACT_WIDTH = 360;
 const PILL_CATEGORY_PRIORITY: Readonly<Record<IndonesiaCalendarCategory, number>> = {
   national: 0,
   cuti: 1,
-  commercial: 2,
-  seasonal: 3,
+  seasonal: 2,
 };
 
 const CALENDAR_CATEGORY_LABELS: Readonly<Record<IndonesiaCalendarCategory, string>> = {
   national: "Libur Nasional",
   cuti: "Cuti Bersama",
-  commercial: "Momen Marketing",
   seasonal: "Musim Wisata",
 };
 
@@ -127,15 +122,41 @@ interface PlacedCalendarPill {
 
 function estimateCalendarPillWidth(label: string, extraCount: number): number {
   const extraChars = extraCount > 0 ? String(extraCount).length + 2 : 0;
-  return Math.min(130, Math.max(46, Math.ceil((label.length + extraChars) * 5.4) + 12));
+  return Math.min(164, Math.max(52, Math.ceil((label.length + extraChars) * 6.4) + 14));
 }
 
 function computeMilestoneCenterX(geo: BarGeometry): number {
   return Math.max(8, geo.leftPx + Math.min(geo.widthPx / 2, 16));
 }
 
+function computeOutsideLabelLayout(
+  geo: BarGeometry,
+  totalWidthPx: number,
+  gapPx = 8,
+): { style: CSSProperties; alignRight: boolean } {
+  const rightStart = geo.leftPx + geo.widthPx + gapPx;
+  const remainingRight = totalWidthPx - rightStart - 6;
+  if (remainingRight >= 110 || geo.leftPx < 140) {
+    return {
+      alignRight: false,
+      style: {
+        left: `${rightStart}px`,
+        maxWidth: `${Math.max(80, Math.min(260, remainingRight))}px`,
+      },
+    };
+  }
+  const availableLeft = Math.max(80, Math.min(240, geo.leftPx - gapPx - 6));
+  return {
+    alignRight: true,
+    style: {
+      right: `${Math.max(6, totalWidthPx - geo.leftPx + gapPx)}px`,
+      maxWidth: `${availableLeft}px`,
+    },
+  };
+}
+
 function prefillFromMoment(moment: IndonesiaCalendarEvent): SchedulePrefill {
-  const leadDays = moment.category === "seasonal" ? 14 : moment.category === "commercial" ? 7 : 10;
+  const leadDays = moment.category === "seasonal" ? 14 : 10;
   return {
     title: `Promo ${moment.name}`,
     description: moment.marketingHint,
@@ -152,8 +173,6 @@ function calendarPillTone(category: IndonesiaCalendarCategory): string {
       return "bg-ember-50 text-ember-700 border-ember-400/50 hover:bg-ember-100";
     case "cuti":
       return "bg-amber-50 text-amber-900 border-amber-300 hover:bg-amber-100";
-    case "commercial":
-      return "bg-teal-50 text-teal-900 border-teal-300 hover:bg-teal-100";
     default:
       return "bg-sky-50 text-sky-900 border-sky-200 hover:bg-sky-100";
   }
@@ -237,8 +256,8 @@ export function MarketingGanttBoard({
   const [mobileView, setMobileView] = useState<"list" | "gantt">("list");
 
   const [showNationalCuti, setShowNationalCuti] = useState(true);
-  const [showCommercial, setShowCommercial] = useState(true);
   const [showSeasonal, setShowSeasonal] = useState(true);
+  const [showPastHistory, setShowPastHistory] = useState(false);
 
   const [filterOutlet, setFilterOutlet] = useState<"all" | ScheduleOutletKey>("all");
   const [filterKind, setFilterKind] = useState<"all" | CampaignGroupKind>("all");
@@ -251,12 +270,15 @@ export function MarketingGanttBoard({
   const [selectedMoments, setSelectedMoments] = useState<IndonesiaCalendarEvent[]>([]);
 
   const [modalState, setModalState] = useState<ScheduleModalState>({ mode: "closed" });
-  const [syncingSocial, setSyncingSocial] = useState(false);
+  const [pullingData, setPullingData] = useState(false);
   const [reloading, setReloading] = useState(false);
   const [feedback, setFeedback] = useState<{ tone: "ok" | "error" | "info"; text: string } | null>(null);
 
   const ganttScrollRef = useRef<HTMLDivElement | null>(null);
   const didAutoScrollRef = useRef(false);
+  const fetchSeqRef = useRef(0);
+  const pullInFlightRef = useRef(0);
+  const reloadInFlightRef = useRef(0);
 
   const scale: HierarchicalTimelineScale = useMemo(
     () => buildHierarchicalTimeline(START_YEAR, END_YEAR, columnExpansion),
@@ -269,10 +291,9 @@ export function MarketingGanttBoard({
       set.add("national");
       set.add("cuti");
     }
-    if (showCommercial) set.add("commercial");
     if (showSeasonal) set.add("seasonal");
     return set;
-  }, [showNationalCuti, showCommercial, showSeasonal]);
+  }, [showNationalCuti, showSeasonal]);
 
   const calendarEvents = useMemo(
     () => getIndonesiaCalendarEvents(HORIZON_START_ISO, HORIZON_END_ISO, enabledCalendarCategories),
@@ -308,9 +329,9 @@ export function MarketingGanttBoard({
     [selectedMoments, enabledCalendarCategories],
   );
 
-  const upcoming30Days = useMemo(
-    () => getUpcomingIndonesiaMoments(data.todayIso, 30),
-    [data.todayIso],
+  const completionSummary = useMemo(
+    () => summarizeScheduleCompletion(data.items),
+    [data.items],
   );
 
   const filterState: GanttFilterState = useMemo(
@@ -321,8 +342,9 @@ export function MarketingGanttBoard({
       search: searchQuery,
       campaignKind: filterKind,
       campaignCategory: filterCategory,
+      hideCompleted: !showPastHistory,
     }),
-    [filterOutlet, filterStatus, filterSource, searchQuery, filterKind, filterCategory],
+    [filterOutlet, filterStatus, filterSource, searchQuery, filterKind, filterCategory, showPastHistory],
   );
 
   const rows: GroupedGanttRow[] = useMemo(
@@ -330,42 +352,22 @@ export function MarketingGanttBoard({
     [data.items, collapsedIds, filterState],
   );
 
+  const visibleItemCount = useMemo(
+    () => rows.reduce((acc, row) => acc + (row.rowType === "item" ? 1 : 0), 0),
+    [rows],
+  );
+
   const groupIdsByLevel = useMemo(
     () => collectGroupIdsByLevel(data.items),
     [data.items],
   );
 
-  const summaryStats = useMemo(() => {
-    let rootCount = 0;
-    let subTaskCount = 0;
-    let activeCount = 0;
-    let inProgressCount = 0;
-    let socialCount = 0;
-    for (const item of data.items) {
-      if (item.parentId) subTaskCount += 1;
-      else rootCount += 1;
-      if (item.status === "active") activeCount += 1;
-      if (item.status === "in_progress") inProgressCount += 1;
-      if (item.sourceType === "social_sync") socialCount += 1;
-    }
-    return {
-      total: data.items.length,
-      rootCount,
-      subTaskCount,
-      runningTotal: activeCount + inProgressCount,
-      activeCount,
-      inProgressCount,
-      socialCount,
-    };
-  }, [data.items]);
-
-  const outletCounts = useMemo(() => {
-    const map = new Map<ScheduleOutletKey, number>();
-    for (const item of data.items) {
-      map.set(item.outletKey, (map.get(item.outletKey) ?? 0) + 1);
-    }
-    return map;
-  }, [data.items]);
+  const outletCounts = showPastHistory
+    ? completionSummary.allOutletCounts
+    : completionSummary.incompleteOutletCounts;
+  const totalVisibleScopeItems = showPastHistory
+    ? data.items.length
+    : completionSummary.incompleteItemCount;
 
   const leftPaneWidth = compactWbs ? WBS_COMPACT_WIDTH : WBS_FULL_WIDTH;
 
@@ -376,56 +378,45 @@ export function MarketingGanttBoard({
   const hasVisibleRows = rows.length > 0;
 
   const scrollToDate = useCallback(
-    (iso: string, customScale: HierarchicalTimelineScale = scale, revealIntoView = false): boolean => {
+    (iso: string, customScale: HierarchicalTimelineScale = scale, instant = false): boolean => {
       const container = ganttScrollRef.current;
       if (!container || container.clientWidth <= 0) return false;
       const x = computeHierarchicalDateX(iso, customScale, "center");
       if (x === null) return false;
-      const visibleTimelineW = Math.max(240, container.clientWidth - leftPaneWidth);
-      const targetLeft = Math.max(0, x - visibleTimelineW * 0.28);
+      const isDesktopSticky = typeof window !== "undefined" && window.innerWidth >= 768;
+      const visibleTimelineW = isDesktopSticky
+        ? Math.max(240, container.clientWidth - leftPaneWidth)
+        : Math.max(240, container.clientWidth);
+      const anchorX = isDesktopSticky ? x : leftPaneWidth + x;
+      const targetLeft = Math.max(0, anchorX - visibleTimelineW * (isDesktopSticky ? 0.28 : 0.42));
       const reducedMotion =
         typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-      const behavior: ScrollBehavior = reducedMotion ? "auto" : "smooth";
-      if (revealIntoView) {
-        container.scrollIntoView({ block: "nearest", behavior });
-      }
+      const behavior: ScrollBehavior = instant || reducedMotion ? "auto" : "smooth";
       container.scrollTo({ left: targetLeft, behavior });
       return true;
     },
     [leftPaneWidth, scale],
   );
 
-  // Gulir awal otomatis agar garis "Hari Ini" masuk bidang pandang hanya saat kontainer Gantt benar-benar terlihat.
+  // Gulir awal otomatis agar garis "Hari Ini" langsung masuk bidang pandang saat kontainer Gantt terlihat.
   useEffect(() => {
     if (didAutoScrollRef.current || !hasVisibleRows) return;
     const rafId = window.requestAnimationFrame(() => {
       const container = ganttScrollRef.current;
       if (!container || container.clientWidth <= 0) return;
-      if (scrollToDate(data.todayIso, scale)) {
+      if (scrollToDate(data.todayIso, scale, true)) {
         didAutoScrollRef.current = true;
       }
     });
     return () => window.cancelAnimationFrame(rafId);
   }, [data.todayIso, hasVisibleRows, mobileView, scale, scrollToDate]);
 
-  function scheduleScrollToDate(iso: string, nextScale: HierarchicalTimelineScale, revealIntoView = true) {
+  function scheduleScrollToDate(iso: string, nextScale: HierarchicalTimelineScale, instant = false) {
     window.requestAnimationFrame(() => {
       window.requestAnimationFrame(() => {
-        scrollToDate(iso, nextScale, revealIntoView);
+        scrollToDate(iso, nextScale, instant);
       });
     });
-  }
-
-  function handleJumpToDate(iso: string) {
-    didAutoScrollRef.current = true;
-    setMobileView("gantt");
-    const clampedIso =
-      iso < HORIZON_START_ISO ? HORIZON_START_ISO : iso > HORIZON_END_ISO ? HORIZON_END_ISO : iso;
-    const nextExp = expandDateIntoView(clampedIso, columnExpansion, START_YEAR, END_YEAR);
-    const nextScale = buildHierarchicalTimeline(START_YEAR, END_YEAR, nextExp);
-    setColumnExpansion(nextExp);
-    setActiveYear(clampHorizonYear(clampedIso));
-    scheduleScrollToDate(clampedIso, nextScale, true);
   }
 
   function handleFocusToday() {
@@ -440,14 +431,20 @@ export function MarketingGanttBoard({
 
   function handleCollapseAllYears() {
     didAutoScrollRef.current = true;
-    setColumnExpansion(collapseAllYears());
+    const nextExp = collapseAllYears();
+    const nextScale = buildHierarchicalTimeline(START_YEAR, END_YEAR, nextExp);
+    setColumnExpansion(nextExp);
     setSelectedMoments([]);
+    scheduleScrollToDate(HORIZON_START_ISO, nextScale, true);
   }
 
   function handleExpandAllQuarters() {
     didAutoScrollRef.current = true;
-    setColumnExpansion(expandAllYears(START_YEAR, END_YEAR));
+    const nextExp = expandAllYears(START_YEAR, END_YEAR);
+    const nextScale = buildHierarchicalTimeline(START_YEAR, END_YEAR, nextExp);
+    setColumnExpansion(nextExp);
     setSelectedMoments([]);
+    scheduleScrollToDate(`${activeYear}-01-01`, nextScale, true);
   }
 
   function handleExpandActiveYearWeeks() {
@@ -455,7 +452,7 @@ export function MarketingGanttBoard({
     const nextExp = expandQuarterWeeks(activeYear, START_YEAR, END_YEAR);
     const nextScale = buildHierarchicalTimeline(START_YEAR, END_YEAR, nextExp);
     setColumnExpansion(nextExp);
-    scheduleScrollToDate(`${activeYear}-01-01`, nextScale, false);
+    scheduleScrollToDate(`${activeYear}-01-01`, nextScale, true);
   }
 
   function handleJumpToYear(year: number) {
@@ -467,7 +464,7 @@ export function MarketingGanttBoard({
       : toggleExpandedYear(year, columnExpansion);
     const nextScale = buildHierarchicalTimeline(START_YEAR, END_YEAR, nextExp);
     if (nextExp !== columnExpansion) setColumnExpansion(nextExp);
-    scheduleScrollToDate(`${year}-01-01`, nextScale, false);
+    scheduleScrollToDate(`${year}-01-01`, nextScale);
   }
 
   function handleFilterKindChange(nextKind: "all" | CampaignGroupKind) {
@@ -477,6 +474,17 @@ export function MarketingGanttBoard({
       if (!allowed.includes(filterCategory)) {
         setFilterCategory("all");
       }
+    }
+    if (nextKind !== "all") setCollapsedIds(new Set());
+  }
+
+  function handleTogglePastHistory() {
+    const next = !showPastHistory;
+    setShowPastHistory(next);
+    if (next) {
+      setCollapsedIds(new Set());
+    } else if (filterStatus === "completed") {
+      setFilterStatus("all");
     }
   }
 
@@ -521,6 +529,8 @@ export function MarketingGanttBoard({
 
   const refreshFromServer = useCallback(
     async (successMessage?: string): Promise<MarketingSchedulePayload | null> => {
+      const seq = ++fetchSeqRef.current;
+      reloadInFlightRef.current += 1;
       setReloading(true);
       try {
         const res = await fetch("/api/marketing-schedule", { cache: "no-store" });
@@ -529,6 +539,7 @@ export function MarketingGanttBoard({
           data?: MarketingSchedulePayload;
           error?: string;
         };
+        if (seq !== fetchSeqRef.current) return null;
         if (!res.ok || !body.ok || !body.data) {
           setFeedback({ tone: "error", text: body.error ?? "Gagal memuat ulang Jadwal Marketing." });
           return null;
@@ -537,55 +548,89 @@ export function MarketingGanttBoard({
         if (successMessage) setFeedback({ tone: "ok", text: successMessage });
         return body.data;
       } catch {
-        setFeedback({ tone: "error", text: "Gagal terhubung ke server saat memuat ulang jadwal." });
+        if (seq === fetchSeqRef.current) {
+          setFeedback({ tone: "error", text: "Gagal terhubung ke server saat memuat ulang jadwal." });
+        }
         return null;
       } finally {
-        setReloading(false);
+        reloadInFlightRef.current = Math.max(0, reloadInFlightRef.current - 1);
+        setReloading(reloadInFlightRef.current > 0);
       }
     },
     [],
   );
 
-  async function handleSyncSocial() {
-    if (!data.canEdit || syncingSocial) return;
-    setSyncingSocial(true);
+  const handlePullDataNow = useCallback(async () => {
+    if (pullInFlightRef.current > 0) return;
+    const seq = ++fetchSeqRef.current;
+    pullInFlightRef.current += 1;
+    setPullingData(true);
     setFeedback(null);
     try {
-      const res = await fetch("/api/marketing-schedule/sync-social", { method: "POST" });
-      const body = (await res.json().catch(() => ({}))) as {
-        ok?: boolean;
-        created?: number;
-        updated?: number;
-        skipped?: number;
-        metaNote?: string | null;
-        data?: MarketingSchedulePayload;
-        error?: string;
-      };
-      if (!res.ok || !body.ok || !body.data) {
+      const vhpPromise = reloadVhpCatalog();
+      if (data.canEdit) {
+        const res = await fetch("/api/marketing-schedule/sync-social", { method: "POST" });
+        const body = (await res.json().catch(() => ({}))) as {
+          ok?: boolean;
+          created?: number;
+          updated?: number;
+          skipped?: number;
+          metaNote?: string | null;
+          data?: MarketingSchedulePayload;
+          error?: string;
+        };
+        await vhpPromise;
+        if (seq !== fetchSeqRef.current) return;
+        if (!res.ok || !body.ok || !body.data) {
+          setFeedback({
+            tone: "error",
+            text: body.error ?? "Gagal menarik data terbaru Jadwal Marketing.",
+          });
+          return;
+        }
+        setData(body.data);
+        const created = body.created ?? 0;
+        const updated = body.updated ?? 0;
+        const skipped = body.skipped ?? 0;
+        const summary =
+          created > 0 || updated > 0
+            ? `Data terbaru berhasil ditarik: ${created} baru, ${updated} diperbarui, ${skipped} sudah sesuai.`
+            : `Data Jadwal Marketing sudah terbaru (${skipped} promo sosmed sesuai).`;
+        setFeedback({
+          tone: "ok",
+          text: body.metaNote ? `${summary} (${body.metaNote})` : summary,
+        });
+      } else {
+        const res = await fetch("/api/marketing-schedule", { cache: "no-store" });
+        const body = (await res.json().catch(() => ({}))) as {
+          ok?: boolean;
+          data?: MarketingSchedulePayload;
+          error?: string;
+        };
+        await vhpPromise;
+        if (seq !== fetchSeqRef.current) return;
+        if (!res.ok || !body.ok || !body.data) {
+          setFeedback({
+            tone: "error",
+            text: body.error ?? "Gagal menarik data terbaru Jadwal Marketing.",
+          });
+          return;
+        }
+        setData(body.data);
+        setFeedback({ tone: "ok", text: "Data Jadwal Marketing terbaru berhasil ditarik." });
+      }
+    } catch {
+      if (seq === fetchSeqRef.current) {
         setFeedback({
           tone: "error",
-          text: body.error ?? "Sinkronisasi promo media sosial gagal dijalankan.",
+          text: "Koneksi terputus saat menarik data terbaru Jadwal Marketing.",
         });
-        return;
       }
-      setData(body.data);
-      const created = body.created ?? 0;
-      const updated = body.updated ?? 0;
-      const skipped = body.skipped ?? 0;
-      const summary = `Sinkronisasi promo sosmed selesai: ${created} baru, ${updated} diperbarui, ${skipped} sudah sesuai.`;
-      setFeedback({
-        tone: "ok",
-        text: body.metaNote ? `${summary} (${body.metaNote})` : summary,
-      });
-    } catch {
-      setFeedback({
-        tone: "error",
-        text: "Koneksi terputus saat menyinkronkan promo media sosial.",
-      });
     } finally {
-      setSyncingSocial(false);
+      pullInFlightRef.current = Math.max(0, pullInFlightRef.current - 1);
+      setPullingData(pullInFlightRef.current > 0);
     }
-  }
+  }, [data.canEdit, reloadVhpCatalog]);
 
   function toggleCollapse(id: string) {
     setCollapsedIds((prev) => {
@@ -606,7 +651,7 @@ export function MarketingGanttBoard({
   }
 
   // Pita Kalender 2 Lajur Anti-Tumpuk (`lane 0` top 2px, `lane 1` top 22px) + pita latar musim wisata + garis vertikal tipis.
-  const { seasonalHeaderSpans, placedPointPills, nonDayMarkerLines } = useMemo(() => {
+  const { seasonalHeaderSpans, placedPointPills, nonDayMarkerLines, todayBadgeAtTop } = useMemo(() => {
     const seasonal: Array<{ ev: IndonesiaCalendarEvent; geo: BarGeometry }> = [];
     const pointEvents: Array<{ ev: IndonesiaCalendarEvent; anchorX: number }> = [];
 
@@ -635,6 +680,24 @@ export function MarketingGanttBoard({
       return null;
     };
 
+    const coarseBounds = scale.leafColumns
+      .filter((l) => l.granularity === "year" || l.granularity === "quarter")
+      .map((l) => ({ left: l.leftPx, right: l.leftPx + l.widthPx }));
+
+    const fineSegmentBounds = (x: number): { minX: number; maxX: number } => {
+      let minX = 0;
+      let maxX = scale.totalWidthPx;
+      for (const b of coarseBounds) {
+        if (b.right <= x) {
+          minX = Math.max(minX, b.right);
+        } else if (b.left > x) {
+          maxX = Math.min(maxX, b.left);
+          break;
+        }
+      }
+      return { minX, maxX };
+    };
+
     const pills: PlacedCalendarPill[] = [];
     const coarseBuckets = new Map<string, PlacedCalendarPill>();
     const finePointEvents: Array<{ ev: IndonesiaCalendarEvent; anchorX: number }> = [];
@@ -642,9 +705,8 @@ export function MarketingGanttBoard({
     for (const entry of pointEvents) {
       const leaf = findCoarseLeaf(entry.ev.date);
       if (leaf && (leaf.granularity === "year" || leaf.granularity === "quarter")) {
-        // Pisahkan Libur & Cuti (lane 0) vs Momen Marketing (lane 1) tepat di dalam batas piksel kolom tahun/kuartal.
-        const lane: 0 | 1 = entry.ev.category === "commercial" ? 1 : 0;
-        const bucketKey = `${leaf.key}:${lane}`;
+        // Libur Nasional & Cuti Bersama ditempatkan rapi di lane 0 (atas) sehingga pita Musim Wisata tetap lega di bawah.
+        const bucketKey = `${leaf.key}:0`;
         const existing = coarseBuckets.get(bucketKey);
         const maxCellWidth = Math.max(40, leaf.widthPx - 4);
         if (!existing) {
@@ -655,7 +717,7 @@ export function MarketingGanttBoard({
             extraCount: 0,
             leftPx: leaf.leftPx + 2,
             widthPx: Math.min(maxCellWidth, estimateCalendarPillWidth(entry.ev.shortLabel, 0)),
-            lane,
+            lane: 0,
           };
           coarseBuckets.set(bucketKey, pill);
           pills.push(pill);
@@ -684,8 +746,11 @@ export function MarketingGanttBoard({
     const PILL_GAP_PX = 2;
 
     for (const { ev, anchorX } of finePointEvents) {
-      const estW = estimateCalendarPillWidth(ev.shortLabel, 0);
-      const desiredLeft = Math.max(2, Math.min(anchorX + 2, scale.totalWidthPx - estW - 2));
+      const { minX, maxX } = fineSegmentBounds(anchorX);
+      const segMinLeft = minX + 2;
+      const segMaxRight = Math.max(segMinLeft + 44, maxX - 2);
+      const estW = Math.min(segMaxRight - segMinLeft, estimateCalendarPillWidth(ev.shortLabel, 0));
+      const desiredLeft = Math.max(segMinLeft, Math.min(anchorX + 2, segMaxRight - estW));
 
       let chosenLane: 0 | 1 | null = null;
       if (desiredLeft >= laneRightPx[0] + PILL_GAP_PX) {
@@ -722,9 +787,9 @@ export function MarketingGanttBoard({
             target.primary = ev;
           }
           const updatedW = estimateCalendarPillWidth(target.primary.shortLabel, target.extraCount);
-          const minLeft = Math.max(2, lanePrevRightPx[targetLane] + PILL_GAP_PX);
-          const nextLeft = Math.max(minLeft, Math.min(target.leftPx, scale.totalWidthPx - updatedW - 2));
-          const maxAvailW = Math.max(36, scale.totalWidthPx - nextLeft - 2);
+          const minLeft = Math.max(segMinLeft, lanePrevRightPx[targetLane] + PILL_GAP_PX);
+          const nextLeft = Math.max(minLeft, Math.min(target.leftPx, segMaxRight - updatedW));
+          const maxAvailW = Math.max(36, segMaxRight - nextLeft);
           target.leftPx = nextLeft;
           target.widthPx = Math.min(updatedW, maxAvailW);
           laneRightPx[targetLane] = target.leftPx + target.widthPx;
@@ -732,28 +797,40 @@ export function MarketingGanttBoard({
       }
     }
 
-    // Garis penanda tipis di badan Gantt untuk Libur Nasional & Momen Komersial pada kolom minggu/kuartal (bukan tahun terlipat).
-    const markerLines: Array<{ id: string; x: number; category: "national" | "commercial" }> = [];
+    // Garis penanda tipis di badan Gantt hanya untuk Libur Nasional pada kolom minggu (hari sudah punya shading penuh).
+    const markerLines: Array<{ id: string; x: number }> = [];
     const seenBucket = new Set<string>();
     for (const { ev } of pointEvents) {
-      if (ev.category !== "national" && ev.category !== "commercial") continue;
+      if (ev.category !== "national") continue;
       if (dayMarkersMap?.has(ev.date)) continue;
       const leaf = findCoarseLeaf(ev.date);
-      if (leaf?.granularity === "year") continue;
+      if (leaf?.granularity === "year" || leaf?.granularity === "quarter") continue;
       const cx = computeHierarchicalDateX(ev.date, scale, "center");
       if (cx === null) continue;
-      const bucket = `${ev.category}:${Math.round(cx / 4)}`;
+      const bucket = `national:${Math.round(cx / 4)}`;
       if (seenBucket.has(bucket)) continue;
       seenBucket.add(bucket);
-      markerLines.push({ id: ev.id, x: cx, category: ev.category });
+      markerLines.push({ id: ev.id, x: cx });
+    }
+
+    // Tempatkan lencana "Hari Ini" di atas bila jalur atas kosong di sekitar todayX agar tidak menimpa label Musim Wisata di bawah.
+    let badgeAtTop = true;
+    if (todayX !== null) {
+      const badgeLeft = Math.max(4, Math.min(todayX - 24, scale.totalWidthPx - 56));
+      const badgeRight = badgeLeft + 52;
+      const collidesTopPill = pills.some(
+        (p) => p.lane === 0 && p.leftPx < badgeRight + 2 && p.leftPx + p.widthPx > badgeLeft - 2,
+      );
+      if (collidesTopPill) badgeAtTop = false;
     }
 
     return {
       seasonalHeaderSpans: seasonal,
       placedPointPills: pills,
       nonDayMarkerLines: markerLines,
+      todayBadgeAtTop: badgeAtTop,
     };
-  }, [calendarEvents, scale, dayMarkersMap]);
+  }, [calendarEvents, scale, dayMarkersMap, todayX]);
 
   // Geometri batang untuk seluruh baris terlihat + koordinat panah ketergantungan SVG.
   const { rowGeometries, dependencyPaths } = useMemo(() => {
@@ -823,13 +900,33 @@ export function MarketingGanttBoard({
     searchQuery.trim().length > 0;
 
   const hasAnyGroupOrParent =
-    groupIdsByLevel.allGroupIds.length > 0 || groupIdsByLevel.itemParentIds.length > 0;
+    hasVisibleRows &&
+    (groupIdsByLevel.allGroupIds.length > 0 || groupIdsByLevel.itemParentIds.length > 0);
 
-  const nearestMoment = upcoming30Days[0] ?? null;
-  const nextUpcomingMoment = upcoming30Days.find((ev) => ev.date > data.todayIso) ?? null;
+  const visibleExpandedQuarters = Array.from(columnExpansion.expandedQuarters).filter((q) =>
+    columnExpansion.expandedYears.has(Number(q.slice(0, 4))),
+  );
+  const visibleExpandedWeeks = Array.from(columnExpansion.expandedWeeks).filter((w) => {
+    const qKey = w.split(":")[0] ?? "";
+    return (
+      columnExpansion.expandedYears.has(Number(qKey.slice(0, 4))) &&
+      columnExpansion.expandedQuarters.has(qKey)
+    );
+  });
+
+  const isAllQuartersPreset =
+    columnExpansion.expandedYears.size === HORIZON_YEARS.length &&
+    visibleExpandedQuarters.length === 0;
+
+  const isActiveYearWeeksPreset =
+    columnExpansion.expandedYears.size === 1 &&
+    columnExpansion.expandedYears.has(activeYear) &&
+    visibleExpandedQuarters.length === 4 &&
+    visibleExpandedWeeks.length === 0 &&
+    visibleExpandedQuarters.every((q) => q.startsWith(`${activeYear}-Q`));
 
   return (
-    <div className="w-full space-y-5">
+    <div className="w-full space-y-4">
       {/* Header Halaman */}
       <PageHeader
         title="Jadwal Marketing"
@@ -843,38 +940,23 @@ export function MarketingGanttBoard({
               </span>
             )}
             {data.canEdit && (
-              <>
-                <button
-                  type="button"
-                  onClick={() => openCreateModal()}
-                  className="btn-primary inline-flex items-center gap-2 text-sm"
-                >
-                  <Plus className="h-4 w-4 text-lemon" aria-hidden />
-                  <span>Tambah Promo / Event</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={syncingSocial}
-                  onClick={handleSyncSocial}
-                  className="btn-secondary inline-flex items-center gap-2 text-sm"
-                >
-                  {syncingSocial ? (
-                    <Loader2 className="h-4 w-4 animate-spin" aria-hidden />
-                  ) : (
-                    <RefreshCw className="h-4 w-4" aria-hidden />
-                  )}
-                  <span>{syncingSocial ? "Menyinkronkan..." : "Sinkron Promo Sosmed"}</span>
-                </button>
-              </>
+              <button
+                type="button"
+                onClick={() => openCreateModal()}
+                className="btn-primary inline-flex items-center gap-2 text-sm"
+              >
+                <Plus className="h-4 w-4 text-lemon" aria-hidden />
+                <span>Tambah Promo / Event</span>
+              </button>
             )}
             <button
               type="button"
-              disabled={reloading}
-              onClick={() => refreshFromServer("Data Jadwal Marketing diperbarui.")}
+              disabled={pullingData || reloading}
+              onClick={() => void handlePullDataNow()}
               className="btn-secondary inline-flex items-center gap-2 text-sm"
             >
-              <RotateCw className={cn("h-4 w-4", reloading && "animate-spin")} aria-hidden />
-              <span>Muat Ulang</span>
+              <RotateCw className={cn("h-4 w-4", (pullingData || reloading) && "animate-spin")} aria-hidden />
+              <span>{pullingData ? "Menarik Data..." : "Tarik Data Sekarang"}</span>
             </button>
           </>
         }
@@ -912,59 +994,11 @@ export function MarketingGanttBoard({
         </div>
       )}
 
-      {/* Pita Ringkasan 4 Metrik Non-Rupiah */}
-      <section aria-label="Ringkasan jadwal marketing" className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        <MetricCard
-          label="Total Jadwal Terdaftar"
-          value={summaryStats.total.toLocaleString("id-ID")}
-          suffix="item"
-          detail={
-            summaryStats.total > 0
-              ? `${summaryStats.rootCount} program/promo induk · ${summaryStats.subTaskCount} sub-tugas`
-              : "Belum ada jadwal tersimpan"
-          }
-          icon={CalendarRange}
-        />
-        <MetricCard
-          label="Berjalan & Persiapan"
-          value={summaryStats.runningTotal.toLocaleString("id-ID")}
-          suffix="aktif"
-          detail={`${summaryStats.activeCount} sedang berjalan · ${summaryStats.inProgressCount} dalam persiapan`}
-          icon={GitBranch}
-        />
-        <MetricCard
-          label="Terpantau dari Sosmed (2026+)"
-          value={summaryStats.socialCount.toLocaleString("id-ID")}
-          suffix="promo"
-          detail={
-            summaryStats.socialCount > 0
-              ? `${data.socialMeta.persistedSocialCount} tersimpan · ${data.socialMeta.liveVirtualCount} deteksi langsung`
-              : "Belum ada promo sosmed terdeteksi"
-          }
-          icon={Radio}
-        />
-        <MetricCard
-          label="Momen Libur & Marketing (30 Hari)"
-          value={upcoming30Days.length.toLocaleString("id-ID")}
-          suffix="momen"
-          detail={
-            !nearestMoment
-              ? "Tidak ada momen dalam 30 hari"
-              : nearestMoment.date <= data.todayIso
-                ? nextUpcomingMoment
-                  ? `Sedang berlangsung: ${nearestMoment.shortLabel} · Berikutnya: ${nextUpcomingMoment.shortLabel} (${formatDateID(nextUpcomingMoment.date)})`
-                  : `Sedang berlangsung: ${nearestMoment.shortLabel} (s.d. ${formatDateID(nearestMoment.endDate)})`
-                : `Terdekat: ${nearestMoment.shortLabel} (${formatDateID(nearestMoment.date)})`
-          }
-          icon={CalendarDays}
-        />
-      </section>
-
       {/* Bar Status Koneksi Katalog VHP Cloud (Baca-Saja) */}
       <div
         role={vhpCatalogError ? "alert" : "status"}
         className={cn(
-          "flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border px-4 py-2.5 text-xs",
+          "flex min-w-0 flex-wrap items-center justify-between gap-2.5 rounded-2xl border px-4 py-2.5 text-xs",
           vhpCatalogError
             ? "border-ember-400/50 bg-ember-50/90 text-ember-700"
             : vhpCatalog
@@ -972,19 +1006,19 @@ export function MarketingGanttBoard({
               : "border-cream-300 bg-white/85 text-navy-700",
         )}
       >
-        <div className="flex min-w-0 flex-wrap items-center gap-2">
+        <div className="flex min-w-0 flex-1 items-start gap-2">
           {vhpCatalogError ? (
-            <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-ember-600" aria-hidden />
+            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-ember-600" aria-hidden />
           ) : vhpCatalog ? (
-            <Database className="h-3.5 w-3.5 shrink-0 text-emerald-700" aria-hidden />
+            <Database className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-700" aria-hidden />
           ) : (
-            <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-navy-600" aria-hidden />
+            <Loader2 className="mt-0.5 h-3.5 w-3.5 shrink-0 animate-spin text-navy-600" aria-hidden />
           )}
 
           {vhpCatalogError ? (
-            <span className="font-medium">{`VHP Cloud (Baca-Saja): ${vhpCatalogError}`}</span>
+            <span className="min-w-0 flex-1 break-words font-medium leading-relaxed">{`VHP Cloud (Baca-Saja): ${vhpCatalogError}`}</span>
           ) : vhpCatalog ? (
-            <span className="font-semibold tabular-nums">
+            <span className="min-w-0 flex-1 break-words font-semibold leading-relaxed">
               {`VHP Cloud (Baca-Saja): ${vhpCatalog.roomCategoryCount.toLocaleString("id-ID")} tipe kamar · ${vhpCatalog.posMenuCount.toLocaleString("id-ID")} menu aktif`}
               {vhpCatalog.packageAndRateCount > 0
                 ? ` · ${vhpCatalog.packageAndRateCount.toLocaleString("id-ID")} paket & rate`
@@ -996,7 +1030,7 @@ export function MarketingGanttBoard({
                   : ""}
             </span>
           ) : (
-            <span className="font-medium">
+            <span className="min-w-0 flex-1 break-words font-medium leading-relaxed">
               VHP Cloud (Baca-Saja): Memuat daftar tipe kamar dan menu aktif...
             </span>
           )}
@@ -1012,16 +1046,6 @@ export function MarketingGanttBoard({
           <span>Muat Ulang VHP</span>
         </button>
       </div>
-
-      {/* Strip Kalender Libur & Momen Marketing Indonesia (Horizon 2026 s.d. 2036) */}
-      <HolidayStrip
-        events={calendarEvents}
-        todayIso={data.todayIso}
-        rangeLabel={`${START_YEAR} s.d. ${END_YEAR}`}
-        canEdit={data.canEdit}
-        onJumpToDate={(iso) => handleJumpToDate(iso)}
-        onPlanPromoFromMoment={(moment) => openCreateModal(null, prefillFromMoment(moment))}
-      />
 
       {/* Workspace Utama Gantt Chart */}
       <section aria-label="Papan Gantt Chart Jadwal Marketing" className="skeuo-card space-y-4 p-4 md:p-5">
@@ -1057,14 +1081,10 @@ export function MarketingGanttBoard({
               <button
                 type="button"
                 onClick={handleExpandAllQuarters}
-                aria-pressed={
-                  columnExpansion.expandedYears.size === HORIZON_YEARS.length &&
-                  columnExpansion.expandedQuarters.size === 0
-                }
+                aria-pressed={isAllQuartersPreset}
                 className={cn(
                   "min-h-9 rounded-full px-3 text-xs font-semibold",
-                  columnExpansion.expandedYears.size === HORIZON_YEARS.length &&
-                    columnExpansion.expandedQuarters.size === 0
+                  isAllQuartersPreset
                     ? "skeuo-pill-dark"
                     : "border border-cream-300 bg-white text-navy-700 hover:bg-cream-100",
                 )}
@@ -1074,7 +1094,13 @@ export function MarketingGanttBoard({
               <button
                 type="button"
                 onClick={handleExpandActiveYearWeeks}
-                className="min-h-9 rounded-full border border-cream-300 bg-white px-3 text-xs font-semibold text-navy-700 hover:bg-cream-100"
+                aria-pressed={isActiveYearWeeksPreset}
+                className={cn(
+                  "min-h-9 rounded-full px-3 text-xs font-semibold",
+                  isActiveYearWeeksPreset
+                    ? "skeuo-pill-dark"
+                    : "border border-cream-300 bg-white text-navy-700 hover:bg-cream-100",
+                )}
               >
                 {`Buka Minggu (${activeYear})`}
               </button>
@@ -1086,12 +1112,6 @@ export function MarketingGanttBoard({
                 active={showNationalCuti}
                 dotClass="bg-ember-500"
                 onClick={() => setShowNationalCuti((v) => !v)}
-              />
-              <CalendarTogglePill
-                label="Momen Marketing"
-                active={showCommercial}
-                dotClass="bg-teal-600"
-                onClick={() => setShowCommercial((v) => !v)}
               />
               <CalendarTogglePill
                 label="Musim Wisata & Ramadhan"
@@ -1137,7 +1157,7 @@ export function MarketingGanttBoard({
         <div className="flex flex-wrap items-center justify-between gap-2.5">
           <div className="flex flex-wrap items-center gap-2">
             {/* Pencarian */}
-            <div className="relative">
+            <div className="relative w-full sm:w-auto">
               <Search
                 className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-navy-400"
                 aria-hidden
@@ -1153,8 +1173,8 @@ export function MarketingGanttBoard({
                   }
                 }}
                 aria-label="Cari judul, kategori, menu atau kamar VHP, PIC, atau kanal"
-                placeholder="Cari judul, kategori, menu/kamar VHP, PIC..."
-                className="h-9 w-56 rounded-full border border-cream-300 bg-white pl-8 pr-3 text-xs font-medium text-navy-900 focus:border-navy-800 focus:outline-none sm:w-64"
+                placeholder="Cari judul, kategori, VHP..."
+                className="h-9 w-full rounded-full border border-cream-300 bg-white pl-8 pr-3 text-xs font-medium text-navy-900 focus:border-navy-800 focus:outline-none sm:w-60"
               />
             </div>
 
@@ -1214,7 +1234,16 @@ export function MarketingGanttBoard({
             <select
               aria-label="Saring status jadwal"
               value={filterStatus}
-              onChange={(e) => setFilterStatus(e.target.value as "all" | ScheduleStatus)}
+              onChange={(e) => {
+                const next = e.target.value as "all" | ScheduleStatus;
+                setFilterStatus(next);
+                if (next === "completed" && !showPastHistory) {
+                  setShowPastHistory(true);
+                  setCollapsedIds(new Set());
+                } else if (next !== "all") {
+                  setCollapsedIds(new Set());
+                }
+              }}
               className="h-9 rounded-full border border-cream-300 bg-white px-3 text-xs font-semibold text-navy-800"
             >
               <option value="all">Semua Status</option>
@@ -1229,13 +1258,46 @@ export function MarketingGanttBoard({
             <select
               aria-label="Saring sumber jadwal"
               value={filterSource}
-              onChange={(e) => setFilterSource(e.target.value as "all" | ScheduleSourceType)}
+              onChange={(e) => {
+                const next = e.target.value as "all" | ScheduleSourceType;
+                setFilterSource(next);
+                if (next !== "all") setCollapsedIds(new Set());
+              }}
               className="h-9 rounded-full border border-cream-300 bg-white px-3 text-xs font-semibold text-navy-800"
             >
               <option value="all">Semua Sumber</option>
               <option value="manual">Rencana Tim</option>
               <option value="social_sync">Promo Sosmed</option>
             </select>
+
+            {/* Tombol Riwayat Promo/Event yang Telah Berlalu (100% Selesai) */}
+            <button
+              type="button"
+              onClick={handleTogglePastHistory}
+              aria-pressed={showPastHistory}
+              title={
+                showPastHistory
+                  ? "Sembunyikan promo/event yang sudah 100% selesai dari linimasa"
+                  : "Tampilkan riwayat promo/event yang sudah 100% selesai di dalam Gantt chart"
+              }
+              className={cn(
+                "inline-flex min-h-9 items-center gap-1.5 rounded-full border px-3 text-xs font-semibold transition-colors",
+                showPastHistory
+                  ? "border-navy-900 bg-navy-900 text-white hover:bg-navy-800"
+                  : "border-cream-300 bg-white text-navy-800 hover:bg-cream-100",
+              )}
+            >
+              <History className={cn("h-3.5 w-3.5 shrink-0", showPastHistory && "text-lemon")} aria-hidden />
+              <span>Promo/Event yang telah berlalu</span>
+              <span
+                className={cn(
+                  "rounded-full px-1.5 py-0.5 text-[11px] font-bold tabular-nums",
+                  showPastHistory ? "bg-lemon text-navy-950" : "bg-cream-200 text-navy-700",
+                )}
+              >
+                {completionSummary.completedRootCount}
+              </span>
+            </button>
           </div>
 
           {/* Kontrol Buka / Lipat Baris Multi-Level 1-Klik */}
@@ -1294,7 +1356,7 @@ export function MarketingGanttBoard({
           )}
         </div>
 
-        {/* Baris Kontrol 3: Pill Filter Outlet (Semua 9 Outlet) */}
+        {/* Baris Kontrol 3: Pill Filter Outlet (8 Outlet Aktif) */}
         <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Saring jadwal per outlet">
           <button
             type="button"
@@ -1314,18 +1376,21 @@ export function MarketingGanttBoard({
                 filterOutlet === "all" ? "bg-lemon text-navy-950" : "bg-cream-200 text-navy-700",
               )}
             >
-              {data.items.length}
+              {totalVisibleScopeItems}
             </span>
           </button>
 
-          {SCHEDULE_OUTLETS.map((outlet) => {
+          {SELECTABLE_SCHEDULE_OUTLETS.map((outlet) => {
             const count = outletCounts.get(outlet.key) ?? 0;
             const active = filterOutlet === outlet.key;
             return (
               <button
                 key={outlet.key}
                 type="button"
-                onClick={() => setFilterOutlet(outlet.key)}
+                onClick={() => {
+                  setFilterOutlet(outlet.key);
+                  setCollapsedIds((prev) => (prev.size > 0 ? new Set() : prev));
+                }}
                 aria-pressed={active}
                 className={cn(
                   "inline-flex min-h-8 items-center gap-1.5 rounded-full border px-2.5 text-xs font-semibold",
@@ -1485,17 +1550,33 @@ export function MarketingGanttBoard({
             <h3 className="mt-3 text-base font-bold text-navy-900">
               {hasActiveFilter
                 ? "Tidak ada jadwal yang cocok dengan filter"
-                : "Belum ada Jadwal Marketing terdaftar"}
+                : !showPastHistory && completionSummary.completedRootCount > 0
+                  ? "Semua promo dan event saat ini sudah 100% selesai"
+                  : "Belum ada Jadwal Marketing terdaftar"}
             </h3>
             <p className="mt-1 max-w-md text-sm text-navy-600">
               {hasActiveFilter
-                ? "Ubah pilihan outlet, jenis, kategori, status, sumber, atau kata kunci pencarian untuk melihat agenda lainnya."
-                : data.canEdit
-                  ? "Mulai dengan menambahkan promo, event, atau program baru, atau tarik promo yang sudah tayang dari media sosial."
-                  : "Belum ada rencana promo atau event yang dicatat oleh tim."}
+                ? !showPastHistory && completionSummary.completedRootCount > 0
+                  ? "Ubah pilihan filter di atas atau buka riwayat Promo/Event yang telah berlalu untuk melihat jadwal yang sudah selesai."
+                  : "Ubah pilihan outlet, jenis, kategori, status, sumber, atau kata kunci pencarian untuk melihat agenda lainnya."
+                : !showPastHistory && completionSummary.completedRootCount > 0
+                  ? `Terdapat ${completionSummary.completedRootCount} promo/event yang telah selesai 100% di riwayat. Buka riwayat untuk meninjaunya di Gantt chart atau tambahkan rencana baru.`
+                  : data.canEdit
+                    ? "Mulai dengan menambahkan promo, event, atau program baru, atau tarik data terbaru sekarang."
+                    : "Belum ada rencana promo atau event yang dicatat oleh tim."}
             </p>
-            {data.canEdit && !hasActiveFilter && (
-              <div className="mt-4 flex flex-wrap justify-center gap-2">
+            <div className="mt-4 flex flex-wrap justify-center gap-2">
+              {!showPastHistory && completionSummary.completedRootCount > 0 && (
+                <button
+                  type="button"
+                  onClick={handleTogglePastHistory}
+                  className="btn-secondary inline-flex items-center gap-2 text-sm"
+                >
+                  <History className="h-4 w-4" aria-hidden />
+                  <span>{`Lihat Promo/Event yang telah berlalu (${completionSummary.completedRootCount})`}</span>
+                </button>
+              )}
+              {data.canEdit && !hasActiveFilter && (
                 <button
                   type="button"
                   onClick={() => openCreateModal()}
@@ -1504,17 +1585,19 @@ export function MarketingGanttBoard({
                   <Plus className="h-4 w-4 text-lemon" aria-hidden />
                   <span>Tambah Promo / Event</span>
                 </button>
+              )}
+              {!hasActiveFilter && completionSummary.completedRootCount === 0 && (
                 <button
                   type="button"
-                  disabled={syncingSocial}
-                  onClick={handleSyncSocial}
+                  disabled={pullingData || reloading}
+                  onClick={() => void handlePullDataNow()}
                   className="btn-secondary inline-flex items-center gap-2 text-sm"
                 >
-                  <RefreshCw className="h-4 w-4" aria-hidden />
-                  <span>Sinkron Promo Sosmed</span>
+                  <RotateCw className={cn("h-4 w-4", (pullingData || reloading) && "animate-spin")} aria-hidden />
+                  <span>Tarik Data Sekarang</span>
                 </button>
-              </div>
-            )}
+              )}
+            </div>
           </div>
         ) : (
           <>
@@ -1590,7 +1673,7 @@ export function MarketingGanttBoard({
                           )}
                         </div>
                       </div>
-                      <p className="mt-1 pl-8 text-xs tabular-nums text-navy-600">
+                      <p className="mt-1 pl-8 text-xs text-navy-600">
                         {`${rangeText(row.effectiveStart, row.effectiveEnd)} · ${row.durationDays} hr`}
                       </p>
                     </div>
@@ -1653,7 +1736,7 @@ export function MarketingGanttBoard({
                       >
                         {row.item.title}
                       </p>
-                      <p className="mt-1 text-xs tabular-nums text-navy-600">
+                      <p className="mt-1 text-xs text-navy-600">
                         {`${rangeText(row.effectiveStart, row.effectiveEnd)} · ${row.durationDays} hr`}
                         {row.item.picName ? ` · PIC: ${row.item.picName}` : ""}
                       </p>
@@ -1702,6 +1785,7 @@ export function MarketingGanttBoard({
             <div className={cn(mobileView === "list" ? "hidden md:block" : "block")}>
               <div
                 ref={ganttScrollRef}
+                style={{ "--gantt-left-pane": `${leftPaneWidth}px` } as CSSProperties}
                 className="relative isolate max-h-[72vh] w-full overflow-auto rounded-2xl border border-cream-300 bg-white shadow-[inset_0_1px_0_#ffffff]"
               >
                 <div
@@ -1727,10 +1811,12 @@ export function MarketingGanttBoard({
                       >
                         <div className="min-w-0">
                           <div className="truncate text-[11px] font-bold uppercase tracking-wide text-navy-800">
-                            {`STRUKTUR JADWAL (${rows.length} BARIS)`}
+                            {`STRUKTUR JADWAL (${visibleItemCount} ITEM)`}
                           </div>
                           <div className="truncate text-[10px] font-semibold text-navy-500">
-                            Outlet · Jenis · Kategori · Item
+                            {showPastHistory
+                              ? "Outlet · Jenis · Kategori · Item (termasuk riwayat)"
+                              : "Outlet · Jenis · Kategori · Item aktif (< 100%)"}
                           </div>
                         </div>
                         <button
@@ -1787,6 +1873,7 @@ export function MarketingGanttBoard({
                       >
                         {scale.yearHeaders.map((cell) => {
                           const yearNum = Number(cell.toggleKey);
+                          const isWide = cell.isExpanded && cell.widthPx > 180;
                           return (
                             <button
                               key={cell.key}
@@ -1803,24 +1890,32 @@ export function MarketingGanttBoard({
                               }
                               style={{ left: `${cell.leftPx}px`, width: `${cell.widthPx}px` }}
                               className={cn(
-                                "absolute inset-y-0 flex items-center justify-center gap-1.5 overflow-hidden border-r border-cream-300 px-2 text-xs font-bold tabular-nums transition-colors",
+                                "absolute inset-y-0 flex items-center overflow-x-clip border-r border-cream-300 px-2 text-xs font-bold tabular-nums transition-colors",
+                                isWide ? "justify-start" : "justify-center",
                                 cell.isExpanded
                                   ? "bg-navy-900 text-white hover:bg-navy-800"
                                   : "bg-cream-100 text-navy-800 hover:bg-cream-200",
                               )}
                             >
                               <span
-                                aria-hidden
                                 className={cn(
-                                  "flex h-4 w-4 shrink-0 items-center justify-center rounded border text-[10px]",
-                                  cell.isExpanded
-                                    ? "border-lemon/60 bg-lemon/20 text-lemon"
-                                    : "border-cream-400 bg-white text-navy-700",
+                                  "inline-flex max-w-full items-center gap-1.5",
+                                  isWide && "sticky left-2.5 md:left-[calc(var(--gantt-left-pane)+10px)]",
                                 )}
                               >
-                                {cell.isExpanded ? <Minus className="h-2.5 w-2.5" /> : <Plus className="h-2.5 w-2.5" />}
+                                <span
+                                  aria-hidden
+                                  className={cn(
+                                    "flex h-4 w-4 shrink-0 items-center justify-center rounded border text-[10px]",
+                                    cell.isExpanded
+                                      ? "border-lemon/60 bg-lemon/20 text-lemon"
+                                      : "border-cream-400 bg-white text-navy-700",
+                                  )}
+                                >
+                                  {cell.isExpanded ? <Minus className="h-2.5 w-2.5" /> : <Plus className="h-2.5 w-2.5" />}
+                                </span>
+                                <span className="truncate">{cell.label}</span>
                               </span>
-                              <span className="truncate">{cell.label}</span>
                             </button>
                           );
                         })}
@@ -1833,6 +1928,7 @@ export function MarketingGanttBoard({
                       >
                         {scale.quarterHeaders.map((cell) => {
                           const isPlaceholder = cell.toggleLevel === "year";
+                          const isWide = !isPlaceholder && cell.isExpanded && cell.widthPx > 180;
                           return (
                             <button
                               key={cell.key}
@@ -1856,7 +1952,8 @@ export function MarketingGanttBoard({
                               }
                               style={{ left: `${cell.leftPx}px`, width: `${cell.widthPx}px` }}
                               className={cn(
-                                "absolute inset-y-0 flex items-center justify-center gap-1 overflow-hidden border-r border-cream-300 px-1.5 text-[11px] transition-colors",
+                                "absolute inset-y-0 flex items-center overflow-x-clip border-r border-cream-300 px-1.5 text-[11px] transition-colors",
+                                isWide ? "justify-start" : "justify-center",
                                 isPlaceholder
                                   ? "bg-cream-100/70 font-medium text-navy-500 hover:bg-cream-200 hover:text-navy-900"
                                   : cell.isExpanded
@@ -1864,20 +1961,27 @@ export function MarketingGanttBoard({
                                     : "bg-white font-semibold text-navy-800 hover:bg-cream-100",
                               )}
                             >
-                              {!isPlaceholder && (
-                                <span
-                                  aria-hidden
-                                  className="flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded border border-cream-400 bg-white text-navy-700"
-                                >
-                                  {cell.isExpanded ? <Minus className="h-2.5 w-2.5" /> : <Plus className="h-2.5 w-2.5" />}
+                              <span
+                                className={cn(
+                                  "inline-flex max-w-full items-center gap-1",
+                                  isWide && "sticky left-2.5 md:left-[calc(var(--gantt-left-pane)+10px)]",
+                                )}
+                              >
+                                {!isPlaceholder && (
+                                  <span
+                                    aria-hidden
+                                    className="flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded border border-cream-400 bg-white text-navy-700"
+                                  >
+                                    {cell.isExpanded ? <Minus className="h-2.5 w-2.5" /> : <Plus className="h-2.5 w-2.5" />}
+                                  </span>
+                                )}
+                                <span className="truncate">
+                                  {isPlaceholder
+                                    ? cell.label
+                                    : cell.subLabel && cell.widthPx >= 116
+                                      ? `${cell.label} (${cell.subLabel})`
+                                      : cell.label}
                                 </span>
-                              )}
-                              <span className="truncate">
-                                {isPlaceholder
-                                  ? cell.label
-                                  : cell.subLabel && cell.widthPx >= 90
-                                    ? `${cell.label} (${cell.subLabel})`
-                                    : cell.label}
                               </span>
                             </button>
                           );
@@ -1916,7 +2020,10 @@ export function MarketingGanttBoard({
                               }
                               style={{ left: `${cell.leftPx}px`, width: `${cell.widthPx}px` }}
                               className={cn(
-                                "absolute inset-y-0 flex items-center justify-center gap-1 overflow-hidden border-r border-cream-200 px-1 text-[10px] tabular-nums transition-colors",
+                                "absolute inset-y-0 flex items-center justify-center overflow-hidden border-r border-cream-200 tabular-nums transition-colors",
+                                isWeekToggle && !cell.isExpanded
+                                  ? "gap-0.5 px-0.5 text-[9px] tracking-tight"
+                                  : "gap-1 px-1 text-[10px]",
                                 !isWeekToggle
                                   ? "bg-cream-50/75 font-medium text-navy-500 hover:bg-cream-200/70 hover:text-navy-900"
                                   : cell.isExpanded
@@ -1927,9 +2034,9 @@ export function MarketingGanttBoard({
                               {isWeekToggle && (
                                 <span
                                   aria-hidden
-                                  className="flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded border border-cream-400 bg-white text-navy-700"
+                                  className="flex h-3 w-3 shrink-0 items-center justify-center rounded border border-cream-400 bg-white text-navy-700"
                                 >
-                                  {cell.isExpanded ? <Minus className="h-2.5 w-2.5" /> : <Plus className="h-2.5 w-2.5" />}
+                                  {cell.isExpanded ? <Minus className="h-2 w-2" /> : <Plus className="h-2 w-2" />}
                                 </span>
                               )}
                               <span className="truncate">{cell.label}</span>
@@ -1994,13 +2101,11 @@ export function MarketingGanttBoard({
                                     ? "bg-ember-50 font-bold text-ember-700"
                                     : primaryCat === "cuti"
                                       ? "bg-amber-50 font-bold text-amber-900"
-                                      : primaryCat === "commercial"
-                                        ? "bg-teal-50 font-bold text-teal-900"
-                                        : isLongWeekend
-                                          ? "bg-amber-50/75 font-semibold text-amber-900"
-                                          : col.isWeekend
-                                            ? "bg-cream-200/75 text-navy-600"
-                                            : "text-navy-700",
+                                      : isLongWeekend
+                                        ? "bg-amber-50/75 font-semibold text-amber-900"
+                                        : col.isWeekend
+                                          ? "bg-cream-200/75 text-navy-600"
+                                          : "text-navy-700",
                               )}
                             >
                               {isLongWeekend && (
@@ -2028,10 +2133,11 @@ export function MarketingGanttBoard({
                             type="button"
                             onClick={() => setSelectedMoments([ev])}
                             title={`${ev.name} (${rangeText(ev.date, ev.endDate)}): ${ev.marketingHint}`}
+                            aria-label={`${ev.name} (${rangeText(ev.date, ev.endDate)})`}
                             style={{ left: `${geo.leftPx}px`, width: `${geo.widthPx}px` }}
                             className="absolute inset-y-0.5 flex items-end overflow-hidden rounded border border-sky-200/80 bg-sky-50/80 px-1.5 pb-0.5 text-left text-[9px] font-semibold text-sky-900/90 hover:bg-sky-100"
                           >
-                            <span className="truncate">{ev.shortLabel}</span>
+                            {geo.widthPx >= 48 && <span className="truncate">{ev.shortLabel}</span>}
                           </button>
                         ))}
 
@@ -2041,7 +2147,7 @@ export function MarketingGanttBoard({
                             pill.extraCount > 0
                               ? pill.events.map((e) => `${formatDateID(e.date)} · ${e.name}`).join("\n")
                               : `${pill.primary.name} (${formatDateID(pill.primary.date)}): ${pill.primary.marketingHint}`;
-                          const topPx = pill.lane === 0 ? 2 : 22;
+                          const topPx = pill.lane === 0 ? 2 : 23;
                           return (
                             <button
                               key={pill.id}
@@ -2054,7 +2160,7 @@ export function MarketingGanttBoard({
                                 maxWidth: `${pill.widthPx}px`,
                               }}
                               className={cn(
-                                "absolute z-10 inline-flex h-[18px] items-center gap-0.5 rounded border px-1.5 text-[10px] font-bold leading-none shadow-[0_1px_2px_rgba(23,25,28,0.08)]",
+                                "absolute z-10 inline-flex h-[19px] items-center gap-0.5 rounded border px-1 text-[10px] font-bold leading-tight shadow-[0_1px_2px_rgba(23,25,28,0.08)]",
                                 calendarPillTone(pill.primary.category),
                               )}
                             >
@@ -2079,7 +2185,10 @@ export function MarketingGanttBoard({
                               style={{
                                 left: `${Math.max(4, Math.min(todayX - 24, scale.totalWidthPx - 56))}px`,
                               }}
-                              className="pointer-events-none absolute bottom-0.5 z-20 rounded bg-navy-900 px-1.5 py-0.5 text-[9px] font-bold leading-none tracking-wide text-lemon shadow-sm"
+                              className={cn(
+                                "pointer-events-none absolute z-20 rounded bg-navy-900 px-1.5 py-0.5 text-[9px] font-bold leading-none tracking-wide text-lemon shadow-sm",
+                                todayBadgeAtTop ? "top-0.5" : "bottom-0.5",
+                              )}
                             >
                               Hari Ini
                             </span>
@@ -2459,15 +2568,12 @@ export function MarketingGanttBoard({
                           />
                         ))}
 
-                        {/* Garis penanda vertikal tipis Libur Nasional & Momen Komersial di segmen non-hari */}
+                        {/* Garis penanda vertikal tipis Libur Nasional di segmen pekan */}
                         {nonDayMarkerLines.map((line) => (
                           <div
                             key={`cal-line:${line.id}`}
                             style={{ left: `${line.x}px` }}
-                            className={cn(
-                              "absolute inset-y-0 w-px",
-                              line.category === "national" ? "bg-ember-400/45" : "bg-teal-500/35",
-                            )}
+                            className="absolute inset-y-0 w-px bg-ember-400/45"
                           />
                         ))}
                       </div>
@@ -2566,8 +2672,8 @@ export function MarketingGanttBoard({
                             row.rowType === "group-outlet"
                               ? "h-[16px] bg-navy-900"
                               : row.rowType === "group-kind"
-                                ? "h-[14px] bg-navy-800"
-                                : "h-[12px] bg-navy-700";
+                                ? "h-[15px] bg-navy-800"
+                                : "h-[14px] bg-navy-700";
                           const tipBorderClass =
                             row.rowType === "group-outlet"
                               ? "border-t-navy-900"
@@ -2592,7 +2698,7 @@ export function MarketingGanttBoard({
                                   width: `${geo.widthPx}px`,
                                 }}
                                 className={cn(
-                                  "pointer-events-auto relative rounded-t-[3px] text-left shadow-sm transition hover:brightness-110 focus-visible:ring-2 focus-visible:ring-navy-900 focus-visible:ring-offset-1",
+                                  "pointer-events-auto relative flex items-center overflow-x-clip rounded-t-[3px] text-left shadow-sm transition hover:brightness-110 focus-visible:ring-2 focus-visible:ring-navy-900 focus-visible:ring-offset-1",
                                   barToneClass,
                                 )}
                               >
@@ -2634,15 +2740,15 @@ export function MarketingGanttBoard({
                                   />
                                 )}
                                 {!showLabelOutside && (
-                                  <span className="relative z-10 block truncate px-2 text-[10px] font-bold leading-tight text-white">
+                                  <span className="sticky left-2 z-10 inline-block max-w-full truncate px-2 text-[10px] font-bold leading-none text-white md:left-[calc(var(--gantt-left-pane)+8px)]">
                                     {`${row.label} (${row.effectiveProgress}%)`}
                                   </span>
                                 )}
                               </button>
                               {showLabelOutside && (
                                 <span
-                                  style={{ left: `${geo.leftPx + geo.widthPx + 8}px` }}
-                                  className="pointer-events-none absolute whitespace-nowrap rounded bg-white/85 px-1 text-[10px] font-bold text-navy-800"
+                                  style={computeOutsideLabelLayout(geo, scale.totalWidthPx, 8).style}
+                                  className="pointer-events-none absolute truncate rounded bg-white/85 px-1 text-[10px] font-bold text-navy-800"
                                 >
                                   {`${row.label} (${row.effectiveProgress}%)`}
                                 </span>
@@ -2677,10 +2783,10 @@ export function MarketingGanttBoard({
                                 className="pointer-events-auto absolute flex items-center gap-2.5 rounded px-0.5 py-0.5 focus-visible:ring-2 focus-visible:ring-navy-900 focus-visible:ring-offset-1"
                               >
                                 <span
-                                  className="block h-4 w-4 rotate-45 rounded-[2px] border-2 border-white shadow-sm"
+                                  className="block h-4 w-4 shrink-0 rotate-45 rounded-[2px] border-2 border-white shadow-sm"
                                   style={{ backgroundColor: outlet.barColor }}
                                 />
-                                <span className="whitespace-nowrap rounded bg-white/90 px-1.5 py-0.5 text-[11px] font-bold text-navy-900 shadow-[0_1px_2px_rgba(23,25,28,0.08)]">
+                                <span className="max-w-[220px] truncate rounded bg-white/90 px-1.5 py-0.5 text-[11px] font-bold text-navy-900 shadow-[0_1px_2px_rgba(23,25,28,0.08)]">
                                   {row.item.title}
                                 </span>
                               </button>
@@ -2711,7 +2817,7 @@ export function MarketingGanttBoard({
                                   width: `${geo.widthPx}px`,
                                 }}
                                 className={cn(
-                                  "pointer-events-auto relative h-[16px] rounded-t-[3px] bg-navy-900 text-left shadow-sm transition hover:brightness-110 focus-visible:ring-2 focus-visible:ring-navy-900 focus-visible:ring-offset-1",
+                                  "pointer-events-auto relative flex h-[16px] items-center overflow-x-clip rounded-t-[3px] bg-navy-900 text-left shadow-sm transition hover:brightness-110 focus-visible:ring-2 focus-visible:ring-navy-900 focus-visible:ring-offset-1",
                                   isCancelled && "opacity-50",
                                 )}
                               >
@@ -2740,15 +2846,15 @@ export function MarketingGanttBoard({
                                   />
                                 )}
                                 {!showLabelOutside && (
-                                  <span className="relative z-10 block truncate px-2 text-[10px] font-bold leading-[16px] text-white">
+                                  <span className="sticky left-2 z-10 inline-block max-w-full truncate px-2 text-[10px] font-bold leading-none text-white md:left-[calc(var(--gantt-left-pane)+8px)]">
                                     {`${row.item.title} (${row.effectiveProgress}%)`}
                                   </span>
                                 )}
                               </button>
                               {showLabelOutside && (
                                 <span
-                                  style={{ left: `${geo.leftPx + geo.widthPx + 8}px` }}
-                                  className="pointer-events-none absolute whitespace-nowrap rounded bg-white/85 px-1 text-[11px] font-bold text-navy-800"
+                                  style={computeOutsideLabelLayout(geo, scale.totalWidthPx, 8).style}
+                                  className="pointer-events-none absolute truncate rounded bg-white/85 px-1 text-[11px] font-bold text-navy-800"
                                 >
                                   {`${row.item.title} (${row.effectiveProgress}%)`}
                                 </span>
@@ -2780,7 +2886,7 @@ export function MarketingGanttBoard({
                                 backgroundColor: outlet.barColor,
                               }}
                               className={cn(
-                                "pointer-events-auto relative flex h-[24px] items-center overflow-hidden rounded-md text-left text-white shadow-[0_1px_3px_rgba(23,25,28,0.22)] transition hover:brightness-110 focus-visible:ring-2 focus-visible:ring-navy-900 focus-visible:ring-offset-1",
+                                "pointer-events-auto relative flex h-[24px] items-center overflow-clip rounded-md text-left text-white shadow-[0_1px_3px_rgba(23,25,28,0.22)] transition hover:brightness-110 focus-visible:ring-2 focus-visible:ring-navy-900 focus-visible:ring-offset-1",
                                 geo.clippedLeft && "rounded-l-none",
                                 geo.clippedRight && "rounded-r-none",
                                 row.item.isVirtualSocial && "border border-dashed border-white/85",
@@ -2796,7 +2902,7 @@ export function MarketingGanttBoard({
                                 className="absolute inset-y-0 left-0"
                               />
                               {labelInside && (
-                                <span className="relative z-10 truncate px-2 text-[11px] font-semibold">
+                                <span className="sticky left-2 z-10 inline-block max-w-full truncate px-2 text-[11px] font-semibold md:left-[calc(var(--gantt-left-pane)+8px)]">
                                   {row.item.title}
                                 </span>
                               )}
@@ -2804,9 +2910,9 @@ export function MarketingGanttBoard({
 
                             {!labelInside && (
                               <span
-                                style={{ left: `${geo.leftPx + geo.widthPx + 7}px` }}
+                                style={computeOutsideLabelLayout(geo, scale.totalWidthPx, 7).style}
                                 className={cn(
-                                  "pointer-events-none absolute whitespace-nowrap rounded bg-white/85 px-1 text-[11px] font-semibold text-navy-800",
+                                  "pointer-events-none absolute truncate rounded bg-white/85 px-1 text-[11px] font-semibold text-navy-800",
                                   isCancelled && "line-through text-navy-400",
                                 )}
                               >
@@ -2852,7 +2958,7 @@ export function MarketingGanttBoard({
                     <span>Deteksi Sosmed Belum Disimpan</span>
                   </span>
                 </div>
-                <span className="tabular-nums text-navy-500">
+                <span className="text-navy-500">
                   Klik batang atau baris untuk melihat detail{data.canEdit ? " / menyunting" : ""}.
                 </span>
               </div>
@@ -2869,15 +2975,19 @@ export function MarketingGanttBoard({
         defaultOutletKey={data.defaultOutletKey}
         currentDisplayName={data.currentDisplayName}
         todayIso={data.todayIso}
-        reloading={reloading}
+        reloading={reloading || pullingData}
         vhpCatalog={vhpCatalog}
         vhpCatalogLoading={vhpCatalogLoading}
         vhpCatalogError={vhpCatalogError}
         onReloadVhpCatalog={reloadVhpCatalog}
         onClose={() => setModalState({ mode: "closed" })}
-        onSaved={async (message) => {
+        onSaved={async (message, meta) => {
           setModalState({ mode: "closed" });
-          await refreshFromServer(message);
+          const finalMessage =
+            !showPastHistory && meta?.movedToHistory
+              ? `${message.replace(/\.$/, "")} (100% selesai dan dipindahkan ke Promo/Event yang telah berlalu).`
+              : message;
+          await refreshFromServer(finalMessage);
         }}
         onAdoptedForEdit={async (savedItem, message) => {
           const latest = await refreshFromServer(message);
@@ -2928,36 +3038,6 @@ export function MarketingGanttBoard({
           Boolean(await refreshFromServer("Data jadwal terbaru berhasil dimuat ulang."))
         }
       />
-    </div>
-  );
-}
-
-function MetricCard({
-  label,
-  value,
-  suffix,
-  detail,
-  icon: Icon,
-}: {
-  label: string;
-  value: string;
-  suffix: string;
-  detail: string;
-  icon: typeof CalendarDays;
-}) {
-  return (
-    <div className="skeuo-card flex flex-col justify-between p-4">
-      <div className="flex items-start justify-between gap-2">
-        <span className="text-sm font-bold text-navy-700">{label}</span>
-        <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-cream-200 text-navy-800 shadow-[inset_0_1px_0_#fff,0_2px_4px_rgba(40,46,54,0.12)]">
-          <Icon className="h-4 w-4" aria-hidden />
-        </span>
-      </div>
-      <div className="mt-3 flex items-baseline gap-1.5">
-        <span className="text-3xl font-bold tracking-tight tabular-nums text-navy-900">{value}</span>
-        <span className="text-sm font-semibold text-navy-600">{suffix}</span>
-      </div>
-      <p className="mt-1.5 text-xs leading-relaxed text-navy-600">{detail}</p>
     </div>
   );
 }

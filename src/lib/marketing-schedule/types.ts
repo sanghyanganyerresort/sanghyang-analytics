@@ -158,6 +158,16 @@ export const SCHEDULE_OUTLET_MAP: Readonly<Record<ScheduleOutletKey, ScheduleOut
   SCHEDULE_OUTLETS.map((o) => [o.key, o]),
 ) as Record<ScheduleOutletKey, ScheduleOutletMeta>;
 
+/** Daftar 8 outlet aktif yang ditampilkan pada filter dan formulir UI (tanpa duplikasi "Kampanye Resort"). */
+export const SELECTABLE_SCHEDULE_OUTLETS: readonly ScheduleOutletMeta[] = SCHEDULE_OUTLETS.filter(
+  (o) => o.key !== "all-outlets",
+);
+
+/** Memetakan kunci outlet lama `"all-outlets"` ke `"resort"` agar baris historis tidak terbuang di UI. */
+export function normalizeScheduleOutletKey(key: ScheduleOutletKey): Exclude<ScheduleOutletKey, "all-outlets"> {
+  return key === "all-outlets" ? "resort" : key;
+}
+
 export const SCHEDULE_ITEM_KINDS = ["program", "promo", "event", "task", "milestone"] as const;
 export type ScheduleItemKind = (typeof SCHEDULE_ITEM_KINDS)[number];
 
@@ -321,7 +331,7 @@ export function defaultOutletForUserStores(stores: readonly DataSheetTabId[], us
   if (set.has("spa")) return "dspa";
   if (set.has("sales") || set.has("sport") || set.has("souvenir")) return "sport-recreation";
   if (set.has("front_office") || set.has("hk") || set.has("laundry")) return "resort";
-  return "all-outlets";
+  return "resort";
 }
 
 export function isScheduleOutletKey(value: unknown): value is ScheduleOutletKey {

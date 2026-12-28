@@ -931,6 +931,15 @@ test("Migrasi 0138: RLS, helper anti-NULL, trigger anti-siklus/kedalaman, dan pa
             false,
             "item social_sync yang sudah diarsipkan tidak boleh hidup kembali sebagai virtual zombie",
           );
+          // Promo situs resmi aktif tanpa tanggal berakhir wajib memanjang minimal hingga todayIso (tidak berhenti di masa lalu sambil 50%)
+          for (const siteItem of payload.items) {
+            if (siteItem.sourcePlatform === "website" && siteItem.status === "active") {
+              assert.ok(
+                siteItem.endDate >= payload.todayIso,
+                `promo situs aktif "${siteItem.title}" tidak boleh memiliki endDate (${siteItem.endDate}) < todayIso (${payload.todayIso})`,
+              );
+            }
+          }
 
           // Pulihkan item terarsip lewat adoptSocialScheduleItem -> is_archived kembali false & versi naik
           const restored = await adoptSocialScheduleItem(

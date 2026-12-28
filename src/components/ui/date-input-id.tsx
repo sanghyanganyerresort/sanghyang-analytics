@@ -385,7 +385,7 @@ export function DateInputID({
 
   const yearOptions = useMemo(() => {
     const minY = validMin ? Number(validMin.slice(0, 4)) : Math.min(viewYm.year, 2022);
-    const maxY = validMax ? Number(validMax.slice(0, 4)) : Math.max(viewYm.year, 2030);
+    const maxY = validMax ? Number(validMax.slice(0, 4)) : Math.max(viewYm.year, 2036);
     const lo = Math.min(minY, viewYm.year);
     const hi = Math.max(maxY, viewYm.year);
     const out: number[] = [];

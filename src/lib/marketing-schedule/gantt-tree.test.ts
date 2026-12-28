@@ -15,6 +15,7 @@ import {
   expandDateIntoView,
   expandQuarterWeeks,
   inclusiveDurationDays,
+  summarizeScheduleCompletion,
   type GanttFilterState,
   type GroupedGanttGroupRow,
 } from "./gantt-tree";
@@ -623,5 +624,167 @@ describe("gantt-tree: grouping kolom 4-tingkat (Tahun -> Quarter -> Minggu -> Ha
     expect(discountOnly.some((r) => r.id === "pr-1")).toBe(true);
     expect(discountOnly.some((r) => r.id === "pr-task-1")).toBe(true);
     expect(discountOnly.some((r) => r.id === "ev-1")).toBe(false);
+  });
+
+  it("hideCompleted menyembunyikan kampanye 100% selesai, mempertahankan kampanye belum 100% (termasuk anti-pembulatan palsu 99.6%), dan menormalisasi all-outlets + outlet sub-tugas", () => {
+    const doneLeaf = makeItem({
+      id: "done-leaf",
+      outletKey: "sunset-grill",
+      title: "Promo Selesai 100%",
+      startDate: "2026-08-01",
+      endDate: "2026-08-31",
+      status: "completed",
+      progressPct: 100,
+    });
+    const doneParent = makeItem({
+      id: "done-parent",
+      outletKey: "dspa",
+      itemKind: "program",
+      title: "Program Spa Selesai",
+      startDate: "2026-09-01",
+      endDate: "2026-09-10",
+      status: "active",
+      progressPct: 0, // rollup dari 2 anak 100%
+    });
+    const doneChild1 = makeItem({
+      id: "done-child-1",
+      parentId: "done-parent",
+      outletKey: "dspa",
+      itemKind: "task",
+      title: "Anak 1 Selesai",
+      startDate: "2026-09-01",
+      endDate: "2026-09-05",
+      status: "completed",
+      progressPct: 100,
+    });
+    const doneChild2 = makeItem({
+      id: "done-child-2",
+      parentId: "done-parent",
+      outletKey: "dspa",
+      itemKind: "task",
+      title: "Anak 2 Selesai",
+      startDate: "2026-09-06",
+      endDate: "2026-09-10",
+      status: "completed",
+      progressPct: 100,
+    });
+
+    // Edge case pembulatan 99.6%: 99 hari @ 100% + 1 hari @ 60% tidak boleh dibulatkan menjadi 100% atau dianggap selesai!
+    const almostDoneParent = makeItem({
+      id: "almost-parent",
+      outletKey: "all-outlets", // legacy outletKey wajib dilebur ke "resort"
+      itemKind: "program",
+      title: "Program 99.6% Belum Selesai",
+      startDate: "2026-10-01",
+      endDate: "2027-01-08",
+      status: "active",
+      progressPct: 0,
+    });
+    const longDoneChild = makeItem({
+      id: "long-done-child",
+      parentId: "almost-parent",
+      outletKey: "resort",
+      itemKind: "task",
+      title: "Fase Persiapan 99 Hari",
+      startDate: "2026-10-01",
+      endDate: "2027-01-07",
+      status: "completed",
+      progressPct: 100,
+    });
+    const shortPendingChild = makeItem({
+      id: "short-pending-child",
+      parentId: "almost-parent",
+      outletKey: "sunset-grill", // sub-tugas lintas outlet wajib mempertahankan warna/outletKey aslinya
+      itemKind: "task",
+      title: "Evaluasi Hari Terakhir",
+      startDate: "2027-01-08",
+      endDate: "2027-01-08",
+      status: "in_progress",
+      progressPct: 60,
+    });
+
+    const items = [doneLeaf, doneParent, doneChild1, doneChild2, almostDoneParent, longDoneChild, shortPendingChild];
+
+    const summary = summarizeScheduleCompletion(items);
+    expect(summary.totalRootCount).toBe(3);
+    expect(summary.completedRootCount).toBe(2);
+    expect(summary.incompleteRootCount).toBe(1);
+    expect(summary.incompleteItemCount).toBe(3);
+    expect(summary.incompleteOutletCounts.get("resort")).toBe(2); // almostParent (all-outlets -> resort) + longDoneChild
+    expect(summary.incompleteOutletCounts.get("sunset-grill")).toBe(1); // shortPendingChild
+    expect(summary.allOutletCounts.get("all-outlets")).toBeUndefined();
+
+    // Default (hideCompleted: true): hanya almost-parent + anak-anaknya yang muncul, di bawah Kamar & Resort (bukan Kampanye Resort)
+    const activeOnly = buildGroupedGanttRows(items, new Set(), { ...NO_FILTER, hideCompleted: true });
+    expect(activeOnly.some((r) => r.id === "done-leaf")).toBe(false);
+    expect(activeOnly.some((r) => r.id === "done-parent")).toBe(false);
+    expect(activeOnly.some((r) => r.id === "done-child-1")).toBe(false);
+    expect(activeOnly.some((r) => r.id === "grp:outlet:all-outlets")).toBe(false);
+    expect(activeOnly.some((r) => r.id === "grp:outlet:resort")).toBe(true);
+
+    const almostRow = activeOnly.find((r) => r.rowType === "item" && r.item.id === "almost-parent");
+    expect(almostRow?.effectiveProgress).toBe(99);
+    expect(almostRow?.outletKey).toBe("resort");
+
+    // Sub-tugas Sunset Grill di bawah program Resort wajib mempertahankan outletKey "sunset-grill"
+    const pendingChildRow = activeOnly.find((r) => r.rowType === "item" && r.item.id === "short-pending-child");
+    expect(pendingChildRow?.outletKey).toBe("sunset-grill");
+
+    // Mode riwayat terbuka (hideCompleted: false): seluruh kampanye tampil
+    const withHistory = buildGroupedGanttRows(items, new Set(), { ...NO_FILTER, hideCompleted: false });
+    expect(withHistory.some((r) => r.id === "done-leaf")).toBe(true);
+    expect(withHistory.some((r) => r.id === "done-parent")).toBe(true);
+    expect(withHistory.some((r) => r.id === "almost-parent")).toBe(true);
+  });
+
+  it("menyelaraskan effectiveProgress leaf berstatus completed ke 100% dan menangani induk dengan seluruh anak cancelled di bawah hideCompleted", () => {
+    // Leaf berstatus completed namun progressPct belum tersinkron (< 100) tetap konsisten 100% dengan rollup grup
+    const patchedCompletedLeaf = makeItem({
+      id: "patched-completed",
+      outletKey: "dbar",
+      title: "Promo Selesai Tanpa Sync Progress",
+      startDate: "2026-07-01",
+      endDate: "2026-07-10",
+      status: "completed",
+      progressPct: 50,
+    });
+    // Induk aktif dengan seluruh anak cancelled tetap mengacu ke status/progress induk sendiri
+    const cancelledKidsParent = makeItem({
+      id: "parent-all-cancelled",
+      outletKey: "banquet",
+      itemKind: "program",
+      title: "Program Banquet Revisi",
+      startDate: "2026-11-01",
+      endDate: "2026-11-20",
+      status: "active",
+      progressPct: 30,
+    });
+    const cancelledKid = makeItem({
+      id: "kid-cancelled",
+      parentId: "parent-all-cancelled",
+      outletKey: "banquet",
+      itemKind: "task",
+      title: "Sub-tugas Batal",
+      startDate: "2026-11-05",
+      endDate: "2026-11-10",
+      status: "cancelled",
+      progressPct: 0,
+    });
+
+    const items = [patchedCompletedLeaf, cancelledKidsParent, cancelledKid];
+
+    const summary = summarizeScheduleCompletion(items);
+    expect(summary.completedRootCount).toBe(1);
+    expect(summary.incompleteRootCount).toBe(1);
+
+    const activeRows = buildGroupedGanttRows(items, new Set(), { ...NO_FILTER, hideCompleted: true });
+    expect(activeRows.some((r) => r.id === "patched-completed")).toBe(false);
+    expect(activeRows.some((r) => r.id === "parent-all-cancelled")).toBe(true);
+
+    const allRows = buildGroupedGanttRows(items, new Set(), { ...NO_FILTER, hideCompleted: false });
+    const leafRow = allRows.find((r) => r.rowType === "item" && r.item.id === "patched-completed");
+    const dbarOutletRow = allRows.find((r) => r.id === "grp:outlet:dbar");
+    expect(leafRow?.effectiveProgress).toBe(100);
+    expect(dbarOutletRow?.effectiveProgress).toBe(100);
   });
 });
