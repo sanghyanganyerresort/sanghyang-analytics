@@ -2183,7 +2183,7 @@ def _should_reconcile_prev_month(
             if (acct_close is not None and prev_end <= acct_close) or (prev_end[:7] in closed_months):
                 return False
         # Debounce 1 jam saat RCV To GL bulan lalu belum terkonfirmasi penuh agar jitter cron
-        # GitHub Actions (jadwal pasca-Night Audit 09:07 WIB) maupun tarikan manual tidak pernah melewatkan cek GL.
+        # GitHub Actions (jadwal harian 03:07 WIB) maupun tarikan manual tidak pernah melewatkan cek GL.
         effective_interval_hours = min(interval_hours, 1) if prev_gl_unposted else interval_hours
         if latest_synced is not None and (ref_now - latest_synced) < timedelta(hours=effective_interval_hours):
             return False

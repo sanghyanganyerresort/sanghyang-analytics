@@ -723,7 +723,7 @@ test("morning-briefing & knowledge-graph: menyaring kompetitor nonaktif dan pena
   assert.match(kgBuildSrc, /\bisUndatedWebsiteOffer\b/, "knowledge-graph/build.ts wajib menyaring isUndatedWebsiteOffer");
 });
 
-test("workflow VHP Cloud: jadwal otomatis sekali setiap hari pasca-Night Audit (09:07 WIB + job wait terpisah 90 mnt) di vhp-cloud-stream.yml dengan actions/cache & tanpa memblokir tombol manual", () => {
+test("workflow VHP Cloud: jadwal otomatis sekali setiap hari sesuai keputusan pemilik (03:07 WIB + job wait terpisah 90 mnt) di vhp-cloud-stream.yml dengan actions/cache & tanpa memblokir tombol manual", () => {
   const nightlyYaml = readFileSync(
     path.resolve(process.cwd(), ".github/workflows/nightly-market-scrape.yml"),
     "utf8",
@@ -769,12 +769,9 @@ test("workflow VHP Cloud: jadwal otomatis sekali setiap hari pasca-Night Audit (
   );
   assert.equal(cronUtcToWibHHMM(nightlyCrons[0]), "22:23 WIB");
 
-  // 2. vhp-cloud-stream.yml wajib memiliki tepat 1 jadwal penuh setiap hari pasca-Night Audit (09:07 WIB / 02:07 UTC)
-  //    supaya meski ada jitter GitHub Actions +35..45 menit (mulai ~09:42-09:52 WIB), tarikan 12 stream rampung ~10:05-10:15 WIB
-  //    (sebelum jam buka pagi ~10:30 WIB) dan terpisah 34 menit dari security.yml Senin 09:41 WIB.
-  //    Polling kesiapan Night Audit (90 menit, mencakup 100% / 88 hari hingga 10:31 WIB meski jitter +0 menit)
-  //    wajib terpisah di job `wait-night-audit` dengan concurrency sendiri agar tombol manual "Tarik Data Sekarang"
-  //    (`workflow_dispatch`) tidak pernah terblokir saat job terjadwal sedang menunggu Night Audit.
+  // 2. vhp-cloud-stream.yml wajib memiliki tepat 1 jadwal penuh setiap hari sesuai keputusan pemilik (03:07 WIB / 20:07 UTC).
+  //    Polling kesiapan Night Audit (90 menit) wajib tetap terpisah di job `wait-night-audit` dengan concurrency sendiri
+  //    agar tombol manual "Tarik Data Sekarang" (`workflow_dispatch`) tidak pernah terblokir saat job terjadwal menunggu.
   assert.match(vhpYaml, /^\s*schedule\s*:/m, "vhp-cloud-stream.yml wajib memiliki schedule cron harian");
   assert.match(vhpYaml, /^\s*workflow_dispatch\s*:/m, "vhp-cloud-stream.yml wajib tetap mendukung workflow_dispatch untuk tombol manual");
   assert.doesNotMatch(vhpYaml, /\*\/15/, "vhp-cloud-stream.yml tidak boleh memuat cron */15");
@@ -783,14 +780,14 @@ test("workflow VHP Cloud: jadwal otomatis sekali setiap hari pasca-Night Audit (
   const vhpCrons = extractCrons(vhpYaml, "vhp-cloud-stream.yml");
   assert.deepEqual(
     vhpCrons,
-    ["07 2 * * *"],
-    "vhp-cloud-stream.yml wajib menjadwalkan tepat 1 cron harian pasca-Night Audit (09:07 WIB = \"07 2 * * *\") tanpa slot dini hari/4x/terlalu siang",
+    ["07 20 * * *"],
+    "vhp-cloud-stream.yml wajib menjadwalkan tepat 1 cron harian sesuai keputusan pemilik (03:07 WIB = \"07 20 * * *\") tanpa slot 01:17/09:07/4x",
   );
-  assert.equal(cronUtcToWibHHMM(vhpCrons[0]), "09:07 WIB", "Cron 07 2 * * * UTC wajib tepat 09:07 WIB");
-  for (const removedCron of ["17 18 * * *", "17 21 * * *", "17 2 * * *", "17 8 * * *", "17 13 * * *", "37 2 * * *"]) {
+  assert.equal(cronUtcToWibHHMM(vhpCrons[0]), "03:07 WIB", "Cron 07 20 * * * UTC wajib tepat 03:07 WIB");
+  for (const removedCron of ["17 18 * * *", "17 21 * * *", "07 2 * * *", "17 2 * * *", "17 8 * * *", "17 13 * * *", "37 2 * * *"]) {
     assert.ok(
       !vhpCrons.includes(removedCron),
-      `vhp-cloud-stream.yml tidak boleh menjadwalkan slot usang/pra-Night-Audit/terlalu siang "${removedCron}"`,
+      `vhp-cloud-stream.yml tidak boleh menjadwalkan slot usang/lama "${removedCron}"`,
     );
   }
 
@@ -815,7 +812,7 @@ test("workflow VHP Cloud: jadwal otomatis sekali setiap hari pasca-Night Audit (
   const waitTimeoutMatch = waitJobYaml.match(/timeout-minutes:\s*(\d+)/);
   assert.ok(waitTimeoutMatch && Number(waitTimeoutMatch[1]) >= 110, "wait-night-audit wajib memasang timeout-minutes >= 110 untuk batas tunggu 90 menit + setup + percobaan akhir");
   const waitMinMatch = waitJobYaml.match(/--wait-night-audit-minutes\s+(\d+)/);
-  assert.ok(waitMinMatch && Number(waitMinMatch[1]) >= 85, "wait-night-audit wajib memasang --wait-night-audit-minutes >= 85 agar 09:07 WIB (jitter 0m) mencakup Night Audit hingga 10:31 WIB");
+  assert.ok(waitMinMatch && Number(waitMinMatch[1]) >= 85, "wait-night-audit wajib memasang --wait-night-audit-minutes >= 85 untuk jendela tunggu Night Audit sejak 03:07 WIB");
   assert.match(waitJobYaml, /--wait-night-audit-only/, "wait-night-audit wajib memakai --wait-night-audit-only");
   assert.match(waitJobYaml, /--wait-night-audit-interval\s+\d+/, "wait-night-audit wajib menyetel --wait-night-audit-interval eksplisit");
   assert.match(waitJobYaml, /rf=85.*rf=93.*htparam 87/, "langkah wait-night-audit wajib mencantumkan verifikasi rf=85, rf=93, dan htparam 87");
@@ -914,7 +911,7 @@ test("workflow VHP Cloud: jadwal otomatis sekali setiap hari pasca-Night Audit (
   assert.deepEqual(
     vercelJson.crons,
     [{ path: "/api/cron/sync-sheets", schedule: "0 18 * * 0" }],
-    "vercel.json wajib menjadwalkan /api/cron/sync-sheets 1x/minggu (Senin 01:00 WIB) terpisah dari jadwal VHP Cloud 09:07 WIB",
+    "vercel.json wajib menjadwalkan /api/cron/sync-sheets 1x/minggu (Senin 01:00 WIB) terpisah dari jadwal VHP Cloud 03:07 WIB",
   );
   assert.equal(cronUtcToWibHHMM(vercelJson.crons[0].schedule), "01:00 WIB");
 

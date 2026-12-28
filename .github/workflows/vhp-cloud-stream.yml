@@ -1,21 +1,16 @@
 name: VHP Cloud Daily Sync & Backfill (Read-Only)
 
-# Sinkronisasi harian otomatis VHP Cloud baca-saja sekali setiap pagi pasca-Night Audit (09:07 WIB / UTC+7)
-# + pemicu manual (`workflow_dispatch`) untuk tombol "Tarik Data Sekarang", backfill rentang tanggal khusus,
-# uji kering, atau tarik penuh kapan pun dibutuhkan.
-# Dasar empiris 88 hari NiteHist VHP Cloud (1 Okt–27 Des 2026) & riwayat jitter GitHub Actions (+31..+45 mnt):
-# - Night Audit Sanghyang dijalankan manual oleh staf pagi hari (0/88 selesai < 01:17 WIB; hanya 1/88 < 04:17 WIB;
-#   median 08:13 WIB; P90 09:19 WIB; P95 09:40 WIB; maksimum 10:31 WIB; khusus 27 Des 2026 selesai 28/12/26 08:23 WIB).
-# - Dengan cron `07 2 * * *` (09:07 WIB) + jitter GitHub Actions +35..45 mnt, job mulai ~09:42–09:52 WIB sehingga
-#   97,7% hari langsung menarik tanpa jeda dan rampung ~10:05–10:15 WIB (terpisah 34 mnt dari security.yml Senin 09:41 WIB).
-# - Polling kesiapan Night Audit 90 menit (mencakup hingga 10:37 WIB meski jitter +0 mnt -> 88/88 hari = 100%)
-#   dijalankan pada job terpisah `wait-night-audit` dengan concurrency sendiri dan tanpa secret ingest Vercel
-#   agar tombol manual "Tarik Data Sekarang" (`workflow_dispatch`) tidak pernah terblokir saat job terjadwal menunggu.
+# Sinkronisasi harian otomatis VHP Cloud baca-saja sekali setiap hari pukul 03:07 WIB (UTC+7 / 20:07 UTC)
+# sesuai keputusan pemilik + pemicu manual (`workflow_dispatch`) untuk tombol "Tarik Data Sekarang",
+# backfill rentang tanggal khusus, uji kering, atau tarik penuh kapan pun dibutuhkan.
+# Polling kesiapan Night Audit 90 menit (`wait-night-audit`, 03:07 s.d. 04:37 WIB + jitter) dijalankan
+# pada job terpisah dengan concurrency sendiri dan tanpa secret ingest Vercel agar tombol manual
+# "Tarik Data Sekarang" (`workflow_dispatch`) tidak pernah terblokir saat job terjadwal menunggu.
 on:
   schedule:
-    # 09:07 WIB (02:07 UTC) — tarikan penuh sekali setiap pagi pasca-Night Audit VHP
+    # 03:07 WIB (20:07 UTC) — tarikan penuh sekali setiap hari sesuai keputusan pemilik
     # untuk seluruh 12 stream serta rekonsiliasi bulan lalu (dengan job wait terpisah maks 90 mnt).
-    - cron: "07 2 * * *"
+    - cron: "07 20 * * *"
   workflow_dispatch:
     inputs:
       date_from:
