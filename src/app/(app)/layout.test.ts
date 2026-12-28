@@ -135,9 +135,9 @@ describe("AppLayout reads the Knowledge Graph switch on the server", () => {
       "Pengaturan",
     ]);
 
-    // 2. Direksi (owner / direksi) — bahkan bila cookie KG aktif dan role di DB admin
+    // 2. Direksi (direksi) — bahkan bila cookie KG aktif dan role di DB admin
     jar.values.set("sa-nav-knowledge-graph", "1");
-    for (const username of ["owner", "direksi"] as const) {
+    for (const username of ["direksi"] as const) {
       auth.user = { id: `u-${username}`, role: "admin", propertyId: "prop-1", propertyName: "Sanghyang", username };
       const tree = await AppLayout({ children: null });
       const rail = findElementByType<{

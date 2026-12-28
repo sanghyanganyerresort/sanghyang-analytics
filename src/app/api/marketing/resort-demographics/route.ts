@@ -3,6 +3,7 @@ import { requireFullMarketingApiAccess } from "@/lib/auth/rbac";
 import { PRIVATE_CACHE_CONTROL } from "@/lib/cache/tags";
 import { todayISO } from "@/lib/format-date";
 import { requireMarketingApiAccess, type MarketingApiAccessGuard } from "@/lib/marketing/api-auth";
+import { resolveDefaultMarketingDateRange } from "@/lib/marketing/date-range";
 import { loadVhpResortDemographics } from "@/lib/marketing/resort-demographics-server";
 import { isValidIsoDay } from "@/lib/marketing/social-insights-server";
 
@@ -11,6 +12,7 @@ export const dynamic = "force-dynamic";
 export function createResortDemographicsHandlers(
   checkAccess?: MarketingApiAccessGuard,
   loader: typeof loadVhpResortDemographics = loadVhpResortDemographics,
+  getToday: () => string = todayISO,
 ) {
   return {
     async GET(request: NextRequest) {
@@ -20,7 +22,7 @@ export function createResortDemographicsHandlers(
       if (refused) return refused;
 
       const sp = request.nextUrl.searchParams;
-      const today = todayISO();
+      const today = getToday();
       const defaultStart = `${today.slice(0, 7)}-01`;
       const rawStart = sp.get("startDate")?.trim() ?? "";
       const rawEnd = sp.get("endDate")?.trim() ?? "";
@@ -32,11 +34,21 @@ export function createResortDemographicsHandlers(
         );
       }
 
-      const startDate = rawStart && rawEnd ? rawStart : defaultStart;
-      const endDate = rawStart && rawEnd ? rawEnd : today;
+      const hasExplicitRange = Boolean(rawStart && rawEnd);
+      const startDate = hasExplicitRange ? rawStart : defaultStart;
+      const endDate = hasExplicitRange ? rawEnd : today;
 
       try {
-        const data = await loader(startDate, endDate);
+        let data = await loader(startDate, endDate);
+        if (!hasExplicitRange && defaultStart === today && !data.problem && !data.hasData) {
+          const fallback = resolveDefaultMarketingDateRange(today, {
+            hasCurrentMonthData: false,
+            latestDataDay: data.availableDataRange?.to ?? null,
+          });
+          if (fallback.usedRollingFallback) {
+            data = await loader(fallback.startDate, fallback.endDate);
+          }
+        }
         if (data.problem) {
           return NextResponse.json(
             { success: false, error: data.problem, data },

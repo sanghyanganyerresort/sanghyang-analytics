@@ -89,7 +89,7 @@ export function TikTokAdsView({
 }: {
   data: TikTokAdsDashboardData;
   website?: WebsiteQuality;
-  /** True untuk akun baca-saja (gm/owner): menyembunyikan tombol tarik API dan formulir unggah laporan. */
+  /** True untuk akun baca-saja (gm/direksi): menyembunyikan tombol tarik API dan formulir unggah laporan. */
   readOnly?: boolean;
 }) {
   const router = useRouter();

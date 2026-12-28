@@ -9,6 +9,7 @@ import {
   buildExecutivePnl,
   canonicalPnlOutletId,
   previousPnlPeriod,
+  rolling12MonthWindow,
   type ExecutivePnlPayload,
   type LiveFnbPurchaseRow,
   type LiveOutletRevenueRow,
@@ -80,12 +81,10 @@ interface RawNettMetricRow {
  */
 export const getExecutivePnlData = cache(
   async (propertyId: string, start: string, end: string): Promise<ExecutivePnlPayload> => {
-    const year = end.slice(0, 4);
-    const yearStart = `${year}-01-01`;
-    const yearEnd = `${year}-12-31`;
+    const rolling = rolling12MonthWindow(end);
     const prev = previousPnlPeriod(start, end);
-    const queryFrom = prev.start < yearStart ? prev.start : yearStart;
-    const queryTo = end > yearEnd ? end : yearEnd;
+    const queryFrom = [start, prev.start, rolling.startDate].sort()[0];
+    const queryTo = [end, prev.end, rolling.endDate].sort().at(-1)!;
 
     let pnlEntries: PnlEntryRow[] = [];
     let monthStatuses: PnlMonthStatusRow[] = [];

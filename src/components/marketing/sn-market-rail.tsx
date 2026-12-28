@@ -37,7 +37,7 @@ export interface SnMarketRailProps {
   onOpenMethodology: () => void;
   canOpenMethodology?: boolean;
   actionMsg?: string | null;
-  /** True untuk akun baca-saja (gm/owner): menyembunyikan panel ekstensi & tombol Perbarui Semua Data. */
+  /** True untuk akun baca-saja (gm/direksi): menyembunyikan panel ekstensi & tombol Perbarui Semua Data. */
   readOnly?: boolean;
   className?: string;
 }

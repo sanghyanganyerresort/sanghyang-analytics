@@ -67,7 +67,12 @@ export async function saveArticle(article: NewArticle): Promise<SaveArticleResul
   const result = await createArticleRepository(db).saveArticle(article);
   if (result.saved) {
     // ponytail: local classification keeps the nightly batch bounded; use the manual enrich route for Gemini detail.
-    const classificationInput = { title: article.title, text: article.content ?? article.description ?? "" };
+    const classificationInput = {
+      title: article.title,
+      text: article.content ?? article.description ?? "",
+      publishedAt: article.publishedAt ?? null,
+      referenceDate: new Date(),
+    };
     if (!isMarketRelevant(classificationInput)) return result;
     const classification = fallbackClassification(classificationInput);
     const location = ["anyer", "carita", "cinangka", "cikoneng", "serang", "cilegon", "banten"].find((x) => `${article.title} ${article.description ?? ""}`.toLowerCase().includes(x)) ?? null;

@@ -429,6 +429,17 @@ async function fetchGoogleAdsRange(since: string, until: string): Promise<DailyA
 }
 
 /**
+ * Menentukan daftar tahun data VHP yang selalu dimuat untuk pelatihan model prediksi.
+ * Selalu memuat `[currentYear - 1, currentYear]` (minimal 12–24 bulan musiman lintas tahun)
+ * agar transisi bulan/tahun (termasuk 1 April) tidak pernah membuang riwayat tahun sebelumnya.
+ */
+export function resolveForecastLoadYears(todayIso: string): string[] {
+  const parsed = Number(todayIso.slice(0, 4));
+  const currentYear = Number.isFinite(parsed) && parsed >= 2000 ? parsed : new Date().getUTCFullYear();
+  return [String(currentYear - 1), String(currentYear)];
+}
+
+/**
  * Memuat seluruh bundel data nyata (VHP harian, okupansi/ARR, promo & event aktif/terjadwal,
  * sosmed, kompetitor, ulasan tamu, berita lokal Anyer-Banten, TPK BPS, dan Google Ads) dari Supabase
  * untuk satu properti.
@@ -436,13 +447,10 @@ async function fetchGoogleAdsRange(since: string, until: string): Promise<DailyA
 export async function loadForecastDatasetForProperty(
   propertyId: string,
   supabase: AdminSupabaseClient = createAdminClient(),
+  todayOverride?: string,
 ): Promise<ForecastDatasetInput> {
-  const today = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Jakarta" });
-  const currentYear = Number(today.slice(0, 4));
-  const years = [String(currentYear)];
-  if (today.slice(5, 7) <= "03") {
-    years.unshift(String(currentYear - 1));
-  }
+  const today = todayOverride ?? new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Jakarta" });
+  const years = resolveForecastLoadYears(today);
 
   // 1. Muat revenue harian VHP & daftar nama outlet F/O (sama persis dengan loadRevenueCharts).
   const [foMetricsRes, ...yearDays] = await Promise.all([

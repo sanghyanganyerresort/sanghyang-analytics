@@ -35,7 +35,7 @@ async function runAsUser<T>(
   });
 }
 
-test("Migrasi 0104 + 0120 RLS & RPC: gm baca-saja lintas modul, owner (Direksi) khusus Dashboard, DML RPC 42501, dan user_password_escrow service_role-only", async (t) => {
+test("Migrasi 0104 + 0120 + 0141 RLS & RPC: gm baca-saja lintas modul, direksi (satu-satunya akun Direksi) khusus Dashboard, owner dihapus, DML RPC 42501, dan user_password_escrow service_role-only", async (t) => {
   if (!(await hasCoreTables())) {
     t.skip("Tabel operasional / migrasi 0104 belum terpasang di DB uji ini.");
     return;
@@ -55,19 +55,22 @@ test("Migrasi 0104 + 0120 RLS & RPC: gm baca-saja lintas modul, owner (Direksi) 
     JOIN public.profiles p ON p.id = u.id
     WHERE lower(u.email) IN (
       'gm@sanghyang-analytics.local',
+      'direksi@sanghyang-analytics.local',
       'owner@sanghyang-analytics.local',
       'farras@sanghyang-analytics.local'
     )
   `;
   const gm = users.find((u) => u.email === "gm@sanghyang-analytics.local");
-  const owner = users.find((u) => u.email === "owner@sanghyang-analytics.local");
+  const direksi = users.find((u) => u.email === "direksi@sanghyang-analytics.local");
+  const removedOwner = users.find((u) => u.email === "owner@sanghyang-analytics.local");
   const farras = users.find((u) => u.email === "farras@sanghyang-analytics.local");
 
   assert.ok(gm?.property_id, "akun lokal gm@sanghyang-analytics.local wajib terdaftar dengan property_id");
-  assert.ok(owner?.property_id, "akun lokal owner@sanghyang-analytics.local wajib terdaftar dengan property_id");
+  assert.ok(direksi?.property_id, "akun lokal direksi@sanghyang-analytics.local wajib terdaftar dengan property_id");
+  assert.equal(removedOwner, undefined, "akun owner@sanghyang-analytics.local tidak boleh ada lagi setelah migrasi 0141");
   assert.ok(farras?.property_id, "akun lokal farras@sanghyang-analytics.local wajib terdaftar");
   assert.notEqual(gm.role, "admin", "gm tidak boleh ber-role admin");
-  assert.notEqual(owner.role, "admin", "owner tidak boleh ber-role admin");
+  assert.notEqual(direksi.role, "admin", "direksi tidak boleh ber-role admin");
 
   // 1. Helper SQL _is_readonly_user, _can_mutate_operational_data, _is_dashboard_only_user, dan _can_access_data_sheet_store
   const helperFlags = await db.$queryRaw<
@@ -82,7 +85,7 @@ test("Migrasi 0104 + 0120 RLS & RPC: gm baca-saja lintas modul, owner (Direksi) 
       public._can_mutate_operational_data('farras') AS farras_mut
   `;
   assert.equal(helperFlags[0].gm_ro, true);
-  assert.equal(helperFlags[0].owner_ro, true);
+  assert.equal(helperFlags[0].owner_ro, false);
   assert.equal(helperFlags[0].direksi_ro, true);
   assert.equal(helperFlags[0].farras_ro, false);
   assert.equal(helperFlags[0].gm_mut, false);
@@ -95,7 +98,7 @@ test("Migrasi 0104 + 0120 RLS & RPC: gm baca-saja lintas modul, owner (Direksi) 
         direksi_do: boolean;
         gm_do: boolean;
         farras_do: boolean;
-        owner_hk: boolean;
+        direksi_hk: boolean;
         direksi_dml: boolean;
         gm_hk: boolean;
         devita_hk: boolean;
@@ -107,18 +110,18 @@ test("Migrasi 0104 + 0120 RLS & RPC: gm baca-saja lintas modul, owner (Direksi) 
         public._is_dashboard_only_user('Direksi') AS direksi_do,
         public._is_dashboard_only_user('gm') AS gm_do,
         public._is_dashboard_only_user('farras') AS farras_do,
-        public._can_access_data_sheet_store('owner', 'hk') AS owner_hk,
+        public._can_access_data_sheet_store('direksi', 'hk') AS direksi_hk,
         public._can_access_data_sheet_store('direksi', 'dml') AS direksi_dml,
         public._can_access_data_sheet_store('gm', 'hk') AS gm_hk,
         public._can_access_data_sheet_store('devita', 'hk') AS devita_hk,
         public._can_access_data_sheet_store('devita', 'main') AS devita_main
     `;
     assert.deepEqual(dashFlags[0], {
-      owner_do: true,
+      owner_do: false,
       direksi_do: true,
       gm_do: false,
       farras_do: false,
-      owner_hk: false,
+      direksi_hk: false,
       direksi_dml: false,
       gm_hk: true,
       devita_hk: true,
@@ -126,9 +129,9 @@ test("Migrasi 0104 + 0120 RLS & RPC: gm baca-saja lintas modul, owner (Direksi) 
     });
   }
 
-  // 2. Pembacaan per peran: gm bebas baca lintas modul, owner (Direksi) hanya baca Dashboard (weekly_*) dan 0 baris di modul terlarang
-  for (const roUser of [gm, owner]) {
-    const isOwner = roUser.email === "owner@sanghyang-analytics.local";
+  // 2. Pembacaan per peran: gm bebas baca lintas modul, direksi hanya baca Dashboard (weekly_*) dan 0 baris di modul terlarang
+  for (const roUser of [gm, direksi]) {
+    const isDireksi = roUser.email === "direksi@sanghyang-analytics.local";
     const readCheck = await runAsUser(roUser, async (tx) => {
       const [meetings, sales, hk, dml, engJobs, wa, syncState, masterItems, engFlags] = await Promise.all([
         tx.$queryRaw<{ c: number }[]>`SELECT count(*)::int AS c FROM public.weekly_meetings`,
@@ -161,16 +164,16 @@ test("Migrasi 0104 + 0120 RLS & RPC: gm baca-saja lintas modul, owner (Direksi) 
 
     assert.ok(readCheck.meetings >= 0);
     assert.ok(readCheck.sales >= 0);
-    if (isOwner && has0120) {
-      assert.equal(readCheck.hk, 0, "owner tidak boleh membaca baris sheet_hk_months");
-      assert.equal(readCheck.dml, 0, "owner tidak boleh membaca baris sheet_dml_sheets");
-      assert.equal(readCheck.engJobs, 0, "owner tidak boleh membaca baris eng_jobs");
-      assert.equal(readCheck.wa, 0, "owner tidak boleh membaca baris wa_bookings");
-      assert.equal(readCheck.syncState, 0, "owner tidak boleh membaca baris vhp_cloud_sync_state");
-      assert.equal(readCheck.masterItems, 0, "owner tidak boleh membaca baris vhp_master_items");
-      assert.equal(readCheck.engFlags.can_view, false, "owner wajib punya _eng_access('view') = false");
-      assert.equal(readCheck.engFlags.can_wo, false, "owner wajib punya _eng_access('create_wo') = false");
-      assert.equal(readCheck.engFlags.can_eng, false, "owner wajib punya _eng_access('engineer') = false");
+    if (isDireksi && has0120) {
+      assert.equal(readCheck.hk, 0, "direksi tidak boleh membaca baris sheet_hk_months");
+      assert.equal(readCheck.dml, 0, "direksi tidak boleh membaca baris sheet_dml_sheets");
+      assert.equal(readCheck.engJobs, 0, "direksi tidak boleh membaca baris eng_jobs");
+      assert.equal(readCheck.wa, 0, "direksi tidak boleh membaca baris wa_bookings");
+      assert.equal(readCheck.syncState, 0, "direksi tidak boleh membaca baris vhp_cloud_sync_state");
+      assert.equal(readCheck.masterItems, 0, "direksi tidak boleh membaca baris vhp_master_items");
+      assert.equal(readCheck.engFlags.can_view, false, "direksi wajib punya _eng_access('view') = false");
+      assert.equal(readCheck.engFlags.can_wo, false, "direksi wajib punya _eng_access('create_wo') = false");
+      assert.equal(readCheck.engFlags.can_eng, false, "direksi wajib punya _eng_access('engineer') = false");
     } else {
       assert.ok(readCheck.hk >= 0);
       assert.ok(readCheck.dml >= 0);
@@ -287,7 +290,7 @@ test("Migrasi 0104 + 0120 RLS & RPC: gm baca-saja lintas modul, owner (Direksi) 
     );
   }
 
-  // 6. Bahkan saat admin farras mencoba menyalakan hak Engineering untuk gm/owner, DB mengunci gm=(F,F,T) dan owner=(F,F,F).
+  // 6. Bahkan saat admin farras mencoba menyalakan hak Engineering untuk gm/direksi, DB mengunci gm=(F,F,T) dan direksi=(F,F,F).
   await runAsUser(farras, async (tx) => {
     await tx.$executeRaw`SELECT public.eng_set_user_access('gm', true, true, false)`;
     const gmRows = await tx.$queryRaw<{ can_create_wo: boolean; can_engineer: boolean; can_view: boolean }[]>`
@@ -300,15 +303,15 @@ test("Migrasi 0104 + 0120 RLS & RPC: gm baca-saja lintas modul, owner (Direksi) 
     assert.equal(gmRows[0].can_view, true, "gm wajib tetap terkunci can_view = true");
 
     if (has0120) {
-      await tx.$executeRaw`SELECT public.eng_set_user_access('owner', true, true, true)`;
-      const ownerRows = await tx.$queryRaw<{ can_create_wo: boolean; can_engineer: boolean; can_view: boolean }[]>`
+      await tx.$executeRaw`SELECT public.eng_set_user_access('direksi', true, true, true)`;
+      const direksiRows = await tx.$queryRaw<{ can_create_wo: boolean; can_engineer: boolean; can_view: boolean }[]>`
         SELECT can_create_wo, can_engineer, can_view
         FROM public.eng_user_access
-        WHERE property_id = ${farras.property_id}::uuid AND username = 'owner'
+        WHERE property_id = ${farras.property_id}::uuid AND username = 'direksi'
       `;
-      assert.equal(ownerRows[0].can_create_wo, false, "owner wajib tetap terkunci can_create_wo = false");
-      assert.equal(ownerRows[0].can_engineer, false, "owner wajib tetap terkunci can_engineer = false");
-      assert.equal(ownerRows[0].can_view, false, "owner wajib tetap terkunci can_view = false");
+      assert.equal(direksiRows[0].can_create_wo, false, "direksi wajib tetap terkunci can_create_wo = false");
+      assert.equal(direksiRows[0].can_engineer, false, "direksi wajib tetap terkunci can_engineer = false");
+      assert.equal(direksiRows[0].can_view, false, "direksi wajib tetap terkunci can_view = false");
     }
   });
 
@@ -351,7 +354,7 @@ test("Migrasi 0104 + 0120 RLS & RPC: gm baca-saja lintas modul, owner (Direksi) 
       /42501|permission denied/i,
       `anon wajib ditolak membaca ${tbl}`,
     );
-    for (const u of [gm, owner, farras]) {
+    for (const u of [gm, direksi, farras]) {
       await assert.rejects(
         () =>
           runAsUser(u, async (tx) => {
@@ -373,16 +376,16 @@ test("Migrasi 0104 + 0120 RLS & RPC: gm baca-saja lintas modul, owner (Direksi) 
             INSERT INTO public.user_password_escrow
               (user_id, username, password_ciphertext, iv, auth_tag, key_version, version, updated_by)
             VALUES
-              (${owner.id}::uuid, 'owner', 'Y2lwaGVy', 'aXYxMjM0NTY3ODkwMTI=', 'dGFnMTIzNDU2Nzg5MDEyMzQ1Ng==', 1, 1, 'owner')
+              (${direksi.id}::uuid, 'direksi', 'Y2lwaGVy', 'aXYxMjM0NTY3ODkwMTI=', 'dGFnMTIzNDU2Nzg5MDEyMzQ1Ng==', 1, 1, 'direksi')
             ON CONFLICT (user_id) DO UPDATE
             SET password_ciphertext = excluded.password_ciphertext,
                 version = public.user_password_escrow.version + 1,
                 updated_at = now()
           `;
           const rows = await tx.$queryRaw<{ username: string }[]>`
-            SELECT username FROM public.user_password_escrow WHERE user_id = ${owner.id}::uuid
+            SELECT username FROM public.user_password_escrow WHERE user_id = ${direksi.id}::uuid
           `;
-          assert.equal(rows[0]?.username, "owner");
+          assert.equal(rows[0]?.username, "direksi");
           throw new Error("ROLLBACK_ESCROW_TEST");
         }),
       /ROLLBACK_ESCROW_TEST/,

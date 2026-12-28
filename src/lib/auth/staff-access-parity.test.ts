@@ -299,4 +299,59 @@ describe("STAFF_ACCESS sama dengan definisi terakhir di supabase/migrations", ()
     expect(sql0138).toMatch(/create policy marketing_schedule_items_update[\s\S]*?_can_edit_marketing_schedule/i);
     expect(sql0138).toMatch(/create policy marketing_schedule_items_delete[\s\S]*?_can_edit_marketing_schedule/i);
   });
+
+  it("menghapus akun owner dan menetapkan direksi sebagai satu-satunya akun Direksi di TypeScript dan SQL (0141)", () => {
+    const sql0141 = readFileSync(
+      join(MIGRATION_DIR, "0141_remove_owner_account_migrate_to_direksi.sql"),
+      "utf8",
+    );
+    expect(STAFF_ACCESS.has("owner")).toBe(false);
+    expect(STAFF_ACCESS.has("direksi")).toBe(true);
+    expect(isDashboardOnlyUser("owner", NO_ENV)).toBe(false);
+    expect(isReadOnlyUser("owner", NO_ENV)).toBe(false);
+    expect(isDashboardOnlyUser("direksi", NO_ENV)).toBe(true);
+    expect(isReadOnlyUser("direksi", NO_ENV)).toBe(true);
+
+    const dashboardOnly = functionBody("_is_dashboard_only_user").match(/\)\) in \(([^)]*)\)/);
+    expect(dashboardOnly).not.toBeNull();
+    expect(quotedList(dashboardOnly![1])).toEqual(["direksi"]);
+
+    const readOnly = functionBody("_is_readonly_user").match(/\)\) in \(([^)]*)\)/);
+    expect(readOnly).not.toBeNull();
+    expect(sorted(quotedList(readOnly![1]))).toEqual(["direksi", "gm"]);
+
+    const settingsDenied = functionBody("_can_access_settings").match(/\)\) not in \(([^)]*)\)/);
+    expect(settingsDenied).not.toBeNull();
+    expect(quotedList(settingsDenied![1])).not.toContain("owner");
+    expect(quotedList(settingsDenied![1])).toContain("direksi");
+
+    const settingsBody = functionBody("_can_access_settings");
+    expect(settingsBody).toContain("position('@' in v_u) > 0");
+    expect(settingsBody).toContain("v_u ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'");
+    expect(settingsBody).toContain("v_u = 'owner'");
+
+    const storeBody = functionBody("_can_access_data_sheet_store");
+    expect(storeBody).toContain("position('@' in v_u) > 0");
+    expect(storeBody).toContain("v_u ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'");
+    expect(storeBody).toContain("v_u = 'owner'");
+
+    // Paritas penolakan email eksternal, UUID fallback, dan username pensiun di TypeScript
+    for (const blocked of [
+      "attacker@gmail.com",
+      "11111111-1111-4111-8111-111111111111",
+      "owner",
+      "owner@sanghyang-analytics.local",
+      "kukuh",
+      "kukuh@sanghyang-analytics.local",
+    ]) {
+      expect(canAccessSettings(blocked, NO_ENV), `settings ${blocked}`).toBe(false);
+      expect(getUserCapabilities(blocked, NO_ENV).allowedDataSheetTabs, `stores ${blocked}`).toEqual([]);
+    }
+
+    expect(sql0141).toContain("direksi@sanghyang-analytics.local");
+    expect(sql0141).toContain("owner@sanghyang-analytics.local");
+    expect(sql0141).toContain("to_regclass('auth.identities')");
+    expect(sql0141).toContain("to_regclass('auth.sessions')");
+    expect(sql0141).toContain("to_regclass('auth.refresh_tokens')");
+  });
 });

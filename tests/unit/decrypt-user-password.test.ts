@@ -31,10 +31,9 @@ test("CLI decrypt-user-password.mjs mendekripsi payload encryptEscrowPassword da
     );
   }
 
-  assert.equal(normalizeEscrowLookupUsername("owner"), "owner");
-  assert.equal(normalizeEscrowLookupUsername("Direksi"), "owner");
-  assert.equal(normalizeEscrowLookupUsername("owner@sanghyang-analytics.local"), "owner");
-  assert.equal(normalizeEscrowLookupUsername("direksi@sanghyang-analytics.local"), "owner");
+  assert.equal(normalizeEscrowLookupUsername("direksi"), "direksi");
+  assert.equal(normalizeEscrowLookupUsername("Direksi"), "direksi");
+  assert.equal(normalizeEscrowLookupUsername("direksi@sanghyang-analytics.local"), "direksi");
   assert.equal(normalizeEscrowLookupUsername("demon@gmail.com"), "demon");
   assert.equal(normalizeEscrowLookupUsername("GM"), "gm");
   assert.equal(normalizeEscrowLookupUsername("devita@sanghyang-analytics.local"), "devita");

@@ -240,9 +240,7 @@ test("Migrasi 0138: RLS, helper anti-NULL, trigger anti-siklus/kedalaman, dan pa
         public._can_edit_marketing_schedule('   ') AS edit_blank,
         public._can_edit_marketing_schedule('gm@gmail.com') AS edit_ext_email,
         public._can_edit_marketing_schedule('11111111-1111-4111-8111-111111111111') AS edit_uuid,
-        public._can_access_marketing_schedule('owner') AS acc_owner,
         public._can_access_marketing_schedule('direksi') AS acc_direksi,
-        public._can_edit_marketing_schedule('owner') AS edit_owner,
         public._can_edit_marketing_schedule('direksi') AS edit_direksi,
         public._can_access_marketing_schedule('gm') AS acc_gm,
         public._can_edit_marketing_schedule('gm') AS edit_gm,
@@ -261,9 +259,7 @@ test("Migrasi 0138: RLS, helper anti-NULL, trigger anti-siklus/kedalaman, dan pa
     assert.strictEqual(helperFlags.edit_blank, false);
     assert.strictEqual(helperFlags.edit_ext_email, false);
     assert.strictEqual(helperFlags.edit_uuid, false);
-    assert.strictEqual(helperFlags.acc_owner, false);
     assert.strictEqual(helperFlags.acc_direksi, false);
-    assert.strictEqual(helperFlags.edit_owner, false);
     assert.strictEqual(helperFlags.edit_direksi, false);
     assert.strictEqual(helperFlags.acc_gm, true);
     assert.strictEqual(helperFlags.edit_gm, false);
@@ -348,11 +344,10 @@ test("Migrasi 0138: RLS, helper anti-NULL, trigger anti-siklus/kedalaman, dan pa
       }
     }
 
-    // 3. Uji GM (bisa SELECT, ditolak INSERT/UPDATE/DELETE) serta owner & direksi (SELECT 0 baris, ditolak tulis)
+    // 3. Uji GM (bisa SELECT, ditolak INSERT/UPDATE/DELETE) serta direksi (SELECT 0 baris, ditolak tulis)
     try {
       await db.$transaction(async (tx) => {
         const gmUser = await ensureUserInTx(tx, "gm", propertyId, "99999999-9999-4999-8999-999999990108");
-        const ownerUser = await ensureUserInTx(tx, "owner", propertyId, "99999999-9999-4999-8999-999999990109");
         const direksiUser = await ensureUserInTx(tx, "direksi", propertyId, "99999999-9999-4999-8999-999999990110");
 
         // Sisipkan 1 baris seed sebagai superuser sebelum impersonasi
@@ -402,9 +397,8 @@ test("Migrasi 0138: RLS, helper anti-NULL, trigger anti-siklus/kedalaman, dan pa
         // Reset role ke pembuat transaksi sebelum impersonasi akun berikutnya
         await tx.$executeRaw`RESET ROLE`;
 
-        // 3b. owner dan direksi: SELECT = 0 baris dan INSERT/UPDATE/DELETE ditolak
+        // 3b. direksi: SELECT = 0 baris dan INSERT/UPDATE/DELETE ditolak
         for (const [label, user] of [
-          ["owner", ownerUser],
           ["direksi", direksiUser],
         ] as const) {
           await impersonateUserInTx(tx, user);

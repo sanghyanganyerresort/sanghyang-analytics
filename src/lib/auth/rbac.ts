@@ -58,7 +58,7 @@ export async function requireFullMarketingApiAccess(
 }
 
 /**
- * Penjaga mutasi untuk endpoint Marketing standar: menolak akun read-only (`gm`, `owner`) dengan 403.
+ * Penjaga mutasi untuk endpoint Marketing standar: menolak akun read-only (`gm`, `direksi`) dengan 403.
  */
 export async function marketingMutationAccess(deps: RbacGuardDeps = {}): Promise<Response | null> {
   const baseRefused = await (deps.checkBaseAccess ?? marketingAccess)();

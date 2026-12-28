@@ -168,11 +168,46 @@ export function computePopoverPosition(
   return { top, left, placement };
 }
 
-function initialViewYearMonth(value: string, min?: string, max?: string): { year: number; month: number } {
-  const candidate = ISO_DATE_RE.test(value) ? value : clampIsoDate(todayISO(), min, max);
+export function initialViewYearMonth(
+  value: string,
+  min?: string,
+  max?: string,
+  todayOverride?: string,
+): { year: number; month: number } {
+  const today = todayOverride && ISO_DATE_RE.test(todayOverride) ? todayOverride : todayISO();
+  const candidate = ISO_DATE_RE.test(value) ? value : clampIsoDate(today, min, max);
   const m = ISO_DATE_RE.exec(candidate);
   if (m) return { year: Number(m[1]), month: Number(m[2]) };
-  return { year: 2026, month: 12 };
+  const fallback = ISO_DATE_RE.exec(today);
+  if (fallback) return { year: Number(fallback[1]), month: Number(fallback[2]) };
+  const now = new Date();
+  return { year: now.getUTCFullYear(), month: now.getUTCMonth() + 1 };
+}
+
+/**
+ * Menghitung daftar opsi tahun pada dropdown kalender secara dinamis terhadap tahun berjalan,
+ * sehingga pemilih tanggal tetap menjangkau 10 tahun ke depan tanpa batas tahun statis.
+ */
+export function computeYearOptions(
+  viewYear: number,
+  todayIso: string = todayISO(),
+  min?: string,
+  max?: string,
+): number[] {
+  const validMin = min && ISO_DATE_RE.test(min) ? min : undefined;
+  const validMax = max && ISO_DATE_RE.test(max) ? max : undefined;
+  const parsedTodayYear = Number(todayIso.slice(0, 4));
+  const currentYear =
+    Number.isFinite(parsedTodayYear) && parsedTodayYear >= 1900
+      ? parsedTodayYear
+      : new Date().getUTCFullYear();
+  const minY = validMin ? Number(validMin.slice(0, 4)) : Math.min(viewYear, 2024, currentYear - 3);
+  const maxY = validMax ? Number(validMax.slice(0, 4)) : Math.max(viewYear, currentYear + 10);
+  const lo = Math.min(minY, viewYear);
+  const hi = Math.max(maxY, viewYear);
+  const out: number[] = [];
+  for (let y = lo; y <= hi; y++) out.push(y);
+  return out;
 }
 
 export interface DateInputIDProps {
@@ -383,15 +418,10 @@ export function DateInputID({
   const prevMonthDisabled = Boolean(validMin && prevMonthLastIso < validMin);
   const nextMonthDisabled = Boolean(validMax && nextMonthFirstIso > validMax);
 
-  const yearOptions = useMemo(() => {
-    const minY = validMin ? Number(validMin.slice(0, 4)) : Math.min(viewYm.year, 2022);
-    const maxY = validMax ? Number(validMax.slice(0, 4)) : Math.max(viewYm.year, 2036);
-    const lo = Math.min(minY, viewYm.year);
-    const hi = Math.max(maxY, viewYm.year);
-    const out: number[] = [];
-    for (let y = lo; y <= hi; y++) out.push(y);
-    return out;
-  }, [validMin, validMax, viewYm.year]);
+  const yearOptions = useMemo(
+    () => computeYearOptions(viewYm.year, today, validMin, validMax),
+    [viewYm.year, today, validMin, validMax],
+  );
 
   const calendarPopover =
     open && pos && typeof document !== "undefined"

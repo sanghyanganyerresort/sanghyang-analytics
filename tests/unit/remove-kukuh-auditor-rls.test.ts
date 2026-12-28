@@ -177,7 +177,7 @@ test("Migrasi 0136 RLS, akun, dan constraint: username kukuh dan departemen AUDI
         set_awi: boolean;
         set_hera: boolean;
         set_gm: boolean;
-        set_owner: boolean;
+        set_direksi: boolean;
       }[]
     >`
       SELECT
@@ -193,7 +193,7 @@ test("Migrasi 0136 RLS, akun, dan constraint: username kukuh dan departemen AUDI
         public._can_access_settings('awi') AS set_awi,
         public._can_access_settings('hera') AS set_hera,
         public._can_access_settings('gm') AS set_gm,
-        public._can_access_settings('owner') AS set_owner
+        public._can_access_settings('direksi') AS set_direksi
     `;
     assert.deepEqual(editFlags, {
       kukuh: false,
@@ -208,7 +208,7 @@ test("Migrasi 0136 RLS, akun, dan constraint: username kukuh dan departemen AUDI
       set_awi: false,
       set_hera: false,
       set_gm: false,
-      set_owner: false,
+      set_direksi: false,
     });
 
     // 2. Akun kukuh tidak tersisa di auth.users, public.profiles, public.user_password_escrow, maupun public.eng_user_access

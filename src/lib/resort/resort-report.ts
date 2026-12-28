@@ -4,7 +4,9 @@
 import type { Occupancy } from "../dashboard/occupancy.ts";
 import { revenueOutletFor } from "../dashboard/outlet-match.ts";
 import { firstGap, resolveJournalOutlet, type DateSpan } from "../dashboard/range-report.ts";
-import { type Period, REPORT_CSS, type ReportRow, shortRange, type WeeklyReport } from "../marketing/weekly-report.ts";
+import type { ReportQuery } from "../marketing/ads-report.ts";
+import { addDays, todayIn } from "../marketing/metrics.ts";
+import { type Period, REPORT_CSS, type ReportRow, shortRange, type WeeklyReport, weekPeriods } from "../marketing/weekly-report.ts";
 
 export type ResortSide = {
   /** Revenue per outlet, as on the dashboard (Banquet and Room Service inside d'Bistro). */
@@ -62,49 +64,146 @@ const change = (a: number, b: number) => (b > 0 ? Math.round(((a - b) / b) * 100
 const word = (p: number | null) => (p === null ? "tanpa pembanding" : p === 0 ? "tetap" : `${p > 0 ? "naik" : "turun"} ${Math.abs(p)}%`);
 const signed = (v: number) => `${v >= 0 ? "+" : "-"}${rp(Math.abs(v))}`;
 
+/**
+ * Menyesuaikan query bawaan Laporan Resort (ketika pengguna tidak memilih periode secara eksplisit)
+ * agar selalu menargetkan hari/bulan/pekan terbaru yang benar-benar sudah memiliki data VHP selesai
+ * (mis. pagi 2 Jan 2027 sebelum Night Audit masuk -> pakai Des 2026 vs Nov 2026, bukan Jan 2027 Rp 0).
+ */
+export function effectiveResortQuery(
+  q: ReportQuery,
+  lastDataDay: string | null,
+  now = new Date(),
+  timezone = "Asia/Jakarta",
+): ReportQuery {
+  const mode = q.mode || "bulan";
+  if (!lastDataDay) return { ...q, mode };
+  const today = todayIn(timezone, now);
+  const yesterday = addDays(today, -1);
+
+  if (mode === "bulan") {
+    if (q.bulan) return { ...q, mode };
+    const defaultMonth = yesterday.slice(0, 7);
+    const lastMonth = lastDataDay.slice(0, 7);
+    if (lastDataDay < `${defaultMonth}-01` && lastMonth !== q.bulan2) {
+      return { ...q, mode, bulan: lastMonth };
+    }
+    return { ...q, mode };
+  }
+
+  if (mode === "hari") {
+    if (q.hari) return { ...q, mode };
+    if (lastDataDay < yesterday && lastDataDay !== q.hari2) {
+      return { ...q, mode, hari: lastDataDay };
+    }
+    return { ...q, mode };
+  }
+
+  if (mode === "minggu") {
+    if (q.pekan || q.since) return { ...q, mode };
+    const defaultWeek = weekPeriods(undefined, now, timezone).current;
+    if (lastDataDay < defaultWeek.since) {
+      const dow = new Date(`${lastDataDay}T00:00:00Z`).getUTCDay();
+      const latestCompleteMonday = dow === 0 ? addDays(lastDataDay, -6) : addDays(lastDataDay, -((dow + 6) % 7) - 7);
+      if (latestCompleteMonday !== q.pekan2) {
+        return { ...q, mode, pekan: latestCompleteMonday };
+      }
+    }
+    return { ...q, mode };
+  }
+
+  if (mode === "bebas") {
+    if (q.since || q.until) return { ...q, mode };
+    if (lastDataDay < yesterday) {
+      return { ...q, mode, since: addDays(lastDataDay, -6), until: lastDataDay };
+    }
+    return { ...q, mode };
+  }
+
+  return { ...q, mode };
+}
+
 export function resortReport(x: { periods: ResortPeriods; curr: ResortSide; prev: ResortSide; lastDataDay: string | null; cut: boolean }): WeeklyReport {
   const { curr: a, prev: b, periods: p } = x;
-  const totalA = sum(a.outlets);
-  const totalB = sum(b.outlets);
+  const currAvailable = x.lastDataDay !== null && x.lastDataDay >= p.current.since;
+  const prevAvailable = x.lastDataDay !== null && x.lastDataDay >= p.previous.since;
+  const totalA = currAvailable ? sum(a.outlets) : null;
+  const totalB = prevAvailable ? sum(b.outlets) : null;
   const outlets = [...new Set([...Object.keys(a.outlets), ...Object.keys(b.outlets)])].sort((m, n) => (a.outlets[n] ?? 0) - (a.outlets[m] ?? 0));
   const roomOf = (s: ResortSide, codes?: string[]) => s.segments.filter((g) => !codes || codes.includes(g.segment)).reduce((t, g) => t + g.lodging, 0);
   const known = GUESTS.flatMap(([, c]) => c);
   const other = (s: ResortSide) => s.segments.filter((g) => !known.includes(g.segment)).reduce((t, g) => t + g.lodging, 0);
 
   const revenue: ReportRow[] = [
-    ...outlets.map((o): ReportRow => ({ better: "up", metric: o, prev: b.outlets[o] ?? 0, curr: a.outlets[o] ?? 0, fmt: "rp", note: totalA > 0 ? `${pct1(((a.outlets[o] ?? 0) / totalA) * 100)} dari total` : "" })),
+    ...outlets.map((o): ReportRow => ({
+      better: "up",
+      metric: o,
+      prev: prevAvailable ? (b.outlets[o] ?? 0) : null,
+      curr: currAvailable ? (a.outlets[o] ?? 0) : null,
+      fmt: "rp",
+      note: totalA !== null && totalA > 0 ? `${pct1(((a.outlets[o] ?? 0) / totalA) * 100)} dari total` : "",
+    })),
     { better: "up", metric: "Total revenue resort", prev: totalB, curr: totalA, fmt: "rp", note: "Semua outlet", total: true },
   ];
-  const stay = (s: ResortSide, f: (o: Occupancy) => number | null) => (s.stay ? f(s.stay) : null);
+  const stay = (s: ResortSide, available: boolean, f: (o: Occupancy) => number | null) => (available && s.stay ? f(s.stay) : null);
+  const roomCurr = currAvailable ? roomOf(a) : null;
+  const roomPrev = prevAvailable ? roomOf(b) : null;
   const rooms: ReportRow[] = [
-    { better: "up", metric: "Revenue kamar", sub: "semua tamu digabung", prev: roomOf(b), curr: roomOf(a), fmt: "rp", note: "Harga kamar (Lodging) saja" },
-    { better: "up", metric: "Kamar terjual", prev: stay(b, (o) => o.rooms), curr: stay(a, (o) => o.rooms), fmt: "int", note: "Satu kamar terisi satu malam" },
-    { better: "up", metric: "OCC", prev: stay(b, (o) => o.occ), curr: stay(a, (o) => o.occ), fmt: "pct", points: true, note: "Kamar terjual dibagi 61 kamar" },
-    { better: "up", metric: "ARR", prev: stay(b, (o) => o.arr), curr: stay(a, (o) => o.arr), fmt: "rp", note: "Harga kamar + sarapan dan minuman paket, dibagi kamar terjual" },
-    ...GUESTS.map(([name, codes]): ReportRow => ({ better: "up", metric: name, sub: "revenue kamar", prev: roomOf(b, codes), curr: roomOf(a, codes), fmt: "rp", note: name === "OTA" ? "FIT-TA di VHP" : "" })),
-    ...(other(a) || other(b) ? [{ metric: "Lainnya", sub: "revenue kamar", prev: other(b), curr: other(a), fmt: "rp" as const, note: "Jenis tamu lain atau tidak diisi" }] : []),
+    { better: "up", metric: "Revenue kamar", sub: "semua tamu digabung", prev: roomPrev, curr: roomCurr, fmt: "rp", note: "Harga kamar (Lodging) saja" },
+    { better: "up", metric: "Kamar terjual", prev: stay(b, prevAvailable, (o) => o.rooms), curr: stay(a, currAvailable, (o) => o.rooms), fmt: "int", note: "Satu kamar terisi satu malam" },
+    { better: "up", metric: "OCC", prev: stay(b, prevAvailable, (o) => o.occ), curr: stay(a, currAvailable, (o) => o.occ), fmt: "pct", points: true, note: "Kamar terjual dibagi 61 kamar" },
+    { better: "up", metric: "ARR", prev: stay(b, prevAvailable, (o) => o.arr), curr: stay(a, currAvailable, (o) => o.arr), fmt: "rp", note: "Harga kamar + sarapan dan minuman paket, dibagi kamar terjual" },
+    ...GUESTS.map(([name, codes]): ReportRow => ({
+      better: "up",
+      metric: name,
+      sub: "revenue kamar",
+      prev: prevAvailable ? roomOf(b, codes) : null,
+      curr: currAvailable ? roomOf(a, codes) : null,
+      fmt: "rp",
+      note: name === "OTA" ? "FIT-TA di VHP" : "",
+    })),
+    ...(other(a) || other(b)
+      ? [{
+          metric: "Lainnya",
+          sub: "revenue kamar",
+          prev: prevAvailable ? other(b) : null,
+          curr: currAvailable ? other(a) : null,
+          fmt: "rp" as const,
+          note: "Jenis tamu lain atau tidak diisi",
+        }]
+      : []),
   ];
   const shortDdMm = (iso: string) => `${iso.slice(8, 10)}/${iso.slice(5, 7)}`;
-  const currPurchase = a.purchase !== null && !a.purchaseGapFrom ? a.purchase : null;
-  const prevPurchase = b.purchase !== null && !b.purchaseGapFrom ? b.purchase : null;
-  const purchaseSub = a.purchaseGapFrom
-    ? `belum lengkap sejak ${shortDdMm(a.purchaseGapFrom)}`
-    : b.purchaseGapFrom
-      ? `pembanding belum lengkap sejak ${shortDdMm(b.purchaseGapFrom)}`
-      : undefined;
-  const share = (amount: number | null, total: number) => (amount === null || total <= 0 ? null : (amount / total) * 100);
+  const currPurchase = currAvailable && a.purchase !== null && !a.purchaseGapFrom ? a.purchase : null;
+  const prevPurchase = prevAvailable && b.purchase !== null && !b.purchaseGapFrom ? b.purchase : null;
+  const purchaseSub = !currAvailable
+    ? "belum ada data VHP untuk periode ini"
+    : a.purchaseGapFrom
+      ? `belum lengkap sejak ${shortDdMm(a.purchaseGapFrom)}`
+      : b.purchaseGapFrom
+        ? `pembanding belum lengkap sejak ${shortDdMm(b.purchaseGapFrom)}`
+        : undefined;
+  const share = (amount: number | null, total: number | null) => (amount === null || total === null || total <= 0 ? null : (amount / total) * 100);
   const purchase: ReportRow[] = [
     { metric: "Total pembelian", ...(purchaseSub ? { sub: purchaseSub } : {}), prev: prevPurchase, curr: currPurchase, fmt: "rp", note: "Barang diterima dari supplier" },
     { better: "down", metric: "Pembelian dibanding revenue", prev: share(prevPurchase, totalB), curr: share(currPurchase, totalA), fmt: "pct", points: true, note: "Makin kecil makin hemat" },
   ];
 
-  const highlights = [`Total revenue resort ${word(change(totalA, totalB))}: ${rp(totalB)} → ${rp(totalA)}.`];
-  const moves = outlets.map((o) => ({ o, d: (a.outlets[o] ?? 0) - (b.outlets[o] ?? 0) })).sort((m, n) => n.d - m.d);
-  const up = moves[0];
-  const down = moves.at(-1);
-  const parts = [up && up.d > 0 ? `Naik paling banyak: ${up.o} ${signed(up.d)}.` : "", down && down.d < 0 ? `Turun paling banyak: ${down.o} ${signed(down.d)}.` : ""].filter(Boolean);
-  if (parts.length) highlights.push(parts.join(" "));
-  if (a.stay && b.stay) {
+  const highlights: string[] = [];
+  if (totalA !== null && totalB !== null) {
+    highlights.push(`Total revenue resort ${word(change(totalA, totalB))}: ${rp(totalB)} → ${rp(totalA)}.`);
+    const moves = outlets.map((o) => ({ o, d: (a.outlets[o] ?? 0) - (b.outlets[o] ?? 0) })).sort((m, n) => n.d - m.d);
+    const up = moves[0];
+    const down = moves.at(-1);
+    const parts = [up && up.d > 0 ? `Naik paling banyak: ${up.o} ${signed(up.d)}.` : "", down && down.d < 0 ? `Turun paling banyak: ${down.o} ${signed(down.d)}.` : ""].filter(Boolean);
+    if (parts.length) highlights.push(parts.join(" "));
+  } else if (!currAvailable) {
+    highlights.push(
+      x.lastDataDay
+        ? `Belum ada data VHP untuk periode ini (data terakhir ${longDate(x.lastDataDay)}); angka periode ini dikosongkan agar tidak tampil sebagai penurunan palsu.`
+        : "Belum ada data VHP untuk periode ini; perbandingan belum dapat dihitung.",
+    );
+  }
+  if (currAvailable && prevAvailable && a.stay && b.stay) {
     // From the figures as printed (one decimal), so 28,3% → 32,0% reads 3,7 poin.
     const pts = Math.round(Math.round(a.stay.occ * 10) - Math.round(b.stay.occ * 10)) / 10;
     const occ = pts === 0 ? "OCC tetap" : `OCC ${pts > 0 ? "naik" : "turun"} ${Math.abs(pts).toLocaleString("id-ID")} poin`;
@@ -125,10 +224,10 @@ export function resortReport(x: { periods: ResortPeriods; curr: ResortSide; prev
     ...(p.partial ? { partial: true } : {}),
     labels: p.labels,
     kpis: [
-      { label: "Total revenue resort", value: rp(totalA), sub: kpiChange(totalA, totalB) },
-      { label: "Revenue kamar", value: rp(roomOf(a)), sub: kpiChange(roomOf(a), roomOf(b)) },
-      { label: "OCC", value: a.stay ? pct1(a.stay.occ) : "–", sub: a.stay ? `${a.stay.rooms} kamar terjual` : "Belum ada data" },
-      { label: "Total pembelian", value: currPurchase === null ? "–" : rp(currPurchase), sub: a.purchaseGapFrom ? `Belum lengkap sejak ${shortDdMm(a.purchaseGapFrom)}` : kpiChange(currPurchase, prevPurchase) },
+      { label: "Total revenue resort", value: totalA === null ? "–" : rp(totalA), sub: totalA === null ? "Belum ada data VHP" : kpiChange(totalA, totalB) },
+      { label: "Revenue kamar", value: roomCurr === null ? "–" : rp(roomCurr), sub: roomCurr === null ? "Belum ada data VHP" : kpiChange(roomCurr, roomPrev) },
+      { label: "OCC", value: currAvailable && a.stay ? pct1(a.stay.occ) : "–", sub: currAvailable && a.stay ? `${a.stay.rooms} kamar terjual` : "Belum ada data" },
+      { label: "Total pembelian", value: currPurchase === null ? "–" : rp(currPurchase), sub: !currAvailable ? "Belum ada data VHP" : a.purchaseGapFrom ? `Belum lengkap sejak ${shortDdMm(a.purchaseGapFrom)}` : kpiChange(currPurchase, prevPurchase) },
     ],
     groups: [
       { title: "1. Revenue per outlet", source: "Laporan revenue VHP", rows: revenue },
@@ -139,15 +238,21 @@ export function resortReport(x: { periods: ResortPeriods; curr: ResortSide; prev
     highlights,
     limits: [
       "Revenue = laporan revenue VHP (kotor, termasuk service dan pajak), sama dengan dasbor. d'Bistro termasuk Banquet dan Room Service.",
+      !currAvailable
+        ? `Belum ada data VHP untuk periode ini (data VHP terakhir ${x.lastDataDay ? longDate(x.lastDataDay) : "belum tersedia"}): angka periode ini dikosongkan, bukan nol.`
+        : "",
+      !prevAvailable
+        ? "Belum ada data VHP untuk periode pembanding: angka pembanding dikosongkan, bukan nol."
+        : "",
       x.cut && x.lastDataDay ? `Data VHP baru sampai ${x.lastDataDay.slice(8, 10)}/${x.lastDataDay.slice(5, 7)}: kedua periode dipotong sampai hari yang sama.` : "",
-      !a.stay || !b.stay ? "Kamar terjual, OCC, atau ARR tidak bisa dibaca untuk salah satu periode: dikosongkan, bukan nol." : "",
-      a.purchaseGapFrom
+      currAvailable && prevAvailable && (!a.stay || !b.stay) ? "Kamar terjual, OCC, atau ARR tidak bisa dibaca untuk salah satu periode: dikosongkan, bukan nol." : "",
+      currAvailable && a.purchaseGapFrom
         ? `Pembelian periode ini belum mencakup tanggal ${shortDdMm(a.purchaseGapFrom)} dst.: total pembelian dan rasionya dikosongkan agar tidak dibandingkan dengan periode penuh.`
         : "",
-      b.purchaseGapFrom
+      prevAvailable && b.purchaseGapFrom
         ? `Pembelian periode pembanding belum mencakup tanggal ${shortDdMm(b.purchaseGapFrom)} dst.: pembandingan pembelian dikosongkan.`
         : "",
-      (a.purchase === null && !a.purchaseGapFrom) || (b.purchase === null && !b.purchaseGapFrom)
+      (currAvailable && a.purchase === null && !a.purchaseGapFrom) || (prevAvailable && b.purchase === null && !b.purchaseGapFrom)
         ? "Pembelian tidak bisa dibaca untuk salah satu periode: dikosongkan, bukan nol."
         : "",
     ].filter(Boolean),

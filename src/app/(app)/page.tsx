@@ -1,4 +1,4 @@
-import { Suspense } from "react";
+import { Suspense, type ReactNode } from "react";
 import { redirect } from "next/navigation";
 import { isSupabaseConfigured } from "@/lib/config";
 import { SetupNeeded } from "@/components/setup-needed";
@@ -17,6 +17,43 @@ import { canViewDashboard, canViewForecast, defaultHomePathForUser, isExecutiveP
 import { currentUser } from "@/lib/auth/role";
 import { getUnifiedDashboardData } from "@/lib/dashboard/dashboard-data";
 import { getExecutivePnlData } from "@/lib/dashboard/executive-pnl-query";
+
+/**
+ * Memuat P&L Eksekutif Direksi dengan fallback otomatis ke bulan terakhir yang memiliki data
+ * pada `monthlySeries` ketika halaman dibuka tanpa filter eksplisit dan bulan default masih Rp 0.
+ */
+async function loadExecutivePnlWithFallback(
+  propertyId: string,
+  initialStart: string,
+  initialEnd: string,
+  hasExplicitFilter: boolean,
+) {
+  let startDate = initialStart;
+  let endDate = initialEnd;
+  let fellBack = false;
+  let pnl = await getExecutivePnlData(propertyId, startDate, endDate);
+  if (!hasExplicitFilter && pnl.totals.operatingRevenue === 0 && pnl.totals.totalOperatingCost === 0) {
+    const latestWithData = [...(pnl.monthlySeries ?? [])]
+      .reverse()
+      .find((m) => m.operatingRevenue !== 0 || m.totalDeptCost !== 0 || m.undistributedCost !== 0);
+    if (latestWithData) {
+      const [y, mo] = latestWithData.month.split("-").map(Number);
+      const monthEnd = `${latestWithData.month}-${String(new Date(Date.UTC(y, mo, 0)).getUTCDate()).padStart(2, "0")}`;
+      const nextStart = `${latestWithData.month}-01`;
+      const nextEnd =
+        latestWithData.dataThrough && latestWithData.dataThrough >= nextStart && latestWithData.dataThrough <= monthEnd
+          ? latestWithData.dataThrough
+          : monthEnd;
+      if (nextStart !== startDate || nextEnd !== endDate) {
+        startDate = nextStart;
+        endDate = nextEnd;
+        fellBack = true;
+        pnl = await getExecutivePnlData(propertyId, startDate, endDate);
+      }
+    }
+  }
+  return { pnl, startDate, endDate, fellBack };
+}
 
 export default async function DashboardPage({
   searchParams,
@@ -51,14 +88,19 @@ export default async function DashboardPage({
     );
   }
 
-  const filter = (
+  const hasExplicitFilter = Boolean(
+    params.mode || params.meeting || params.startDate || params.endDate || params.month,
+  );
+  const buildFilter = (mode: typeof query.mode, start: string, end: string) => (
     <DashboardFilterBar
-      key={dashboardFilterKey(query.mode, query.startDate, query.endDate)}
-      activeMode={query.mode}
-      activeStartDate={query.startDate}
-      activeEndDate={query.endDate}
+      key={dashboardFilterKey(mode, start, end)}
+      activeMode={mode}
+      activeStartDate={start}
+      activeEndDate={end}
+      showReset={mode === "range" || hasExplicitFilter}
     />
   );
+  const filter = buildFilter(query.mode, query.startDate, query.endDate);
 
   const notices = d.sourceErrors.length > 0 && (
     <div role="alert" className="skeuo-inset px-4 py-3 text-sm text-ember-700">
@@ -75,32 +117,44 @@ export default async function DashboardPage({
     </div>
   );
 
+  const renderExecutivePnl = (
+    pnl: Awaited<ReturnType<typeof getExecutivePnlData>>,
+    pnlStart: string,
+    pnlEnd: string,
+    activeFilter: ReactNode,
+  ) => (
+    <ExecutivePnlDashboard
+      pnl={pnl}
+      subtitle={`Periode ${rangeText(pnlStart, pnlEnd)}`}
+      headerActions={
+        <>
+          <Suspense fallback={<NeedsBellLoading />}>
+            <NeedsBell reminders={d.reminders} readOnly={readOnly} />
+          </Suspense>
+          <ExecutiveVhpPdfButton
+            key={`${pnlStart}:${pnlEnd}`}
+            startDate={pnlStart}
+            endDate={pnlEnd}
+          />
+        </>
+      }
+      filter={activeFilter}
+      notices={notices}
+    />
+  );
+
   if (!query.data) {
-    // Akun GM & Direksi tetap dapat membaca bulan tutup buku lama dari vhp_pnl_entries (closed_gl)
+    // Akun Direksi tetap dapat membaca bulan tutup buku lama dari vhp_pnl_entries (closed_gl)
     // meskipun rentang tersebut belum memiliki baris weekly_meetings harian.
     if (executivePnlMode && me?.propertyId && query.startDate && query.endDate) {
-      const pnl = await getExecutivePnlData(me.propertyId, query.startDate, query.endDate);
+      const { pnl, startDate: pnlStart, endDate: pnlEnd } = await loadExecutivePnlWithFallback(
+        me.propertyId,
+        query.startDate,
+        query.endDate,
+        hasExplicitFilter,
+      );
       if (pnl.totals.operatingRevenue !== 0 || pnl.totals.totalOperatingCost !== 0) {
-        return (
-          <ExecutivePnlDashboard
-            pnl={pnl}
-            subtitle={`Periode ${rangeText(query.startDate, query.endDate)}`}
-            headerActions={
-              <>
-                <Suspense fallback={<NeedsBellLoading />}>
-                  <NeedsBell reminders={d.reminders} readOnly={readOnly} />
-                </Suspense>
-                <ExecutiveVhpPdfButton
-                  key={`${query.startDate}:${query.endDate}`}
-                  startDate={query.startDate}
-                  endDate={query.endDate}
-                />
-              </>
-            }
-            filter={filter}
-            notices={notices}
-          />
-        );
+        return renderExecutivePnl(pnl, pnlStart, pnlEnd, buildFilter(query.mode, pnlStart, pnlEnd));
       }
     }
     return (
@@ -119,26 +173,17 @@ export default async function DashboardPage({
 
   const { meeting } = query.data;
   if (executivePnlMode && me?.propertyId) {
-    const pnl = await getExecutivePnlData(me.propertyId, meeting.period_start, meeting.period_end);
-    return (
-      <ExecutivePnlDashboard
-        pnl={pnl}
-        subtitle={`Periode ${rangeText(meeting.period_start, meeting.period_end)}`}
-        headerActions={
-          <>
-            <Suspense fallback={<NeedsBellLoading />}>
-              <NeedsBell reminders={d.reminders} readOnly={readOnly} />
-            </Suspense>
-            <ExecutiveVhpPdfButton
-              key={`${meeting.period_start}:${meeting.period_end}`}
-              startDate={meeting.period_start}
-              endDate={meeting.period_end}
-            />
-          </>
-        }
-        filter={filter}
-        notices={notices}
-      />
+    const { pnl, startDate: pnlStart, endDate: pnlEnd, fellBack } = await loadExecutivePnlWithFallback(
+      me.propertyId,
+      meeting.period_start,
+      meeting.period_end,
+      hasExplicitFilter,
+    );
+    return renderExecutivePnl(
+      pnl,
+      pnlStart,
+      pnlEnd,
+      fellBack ? buildFilter(query.mode, pnlStart, pnlEnd) : filter,
     );
   }
 

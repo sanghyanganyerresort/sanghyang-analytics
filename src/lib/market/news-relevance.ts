@@ -98,7 +98,15 @@ export function splitNewsTitle(raw: string): { title: string; publisher: string 
   return cut > 0 ? { title: raw.slice(0, cut).trim(), publisher: raw.slice(cut + 3).trim() || null } : { title: raw.trim(), publisher: null };
 }
 
-export function buildNewsPrompt(site: NewsSite, outlets: readonly OutletBrief[], articles: readonly NewsArticleInput[]): string {
+export function buildNewsPrompt(
+  site: NewsSite,
+  outlets: readonly OutletBrief[],
+  articles: readonly NewsArticleInput[],
+  referenceDate: Date = new Date(),
+): string {
+  const refYear = Number.isNaN(referenceDate.getTime())
+    ? new Date().getUTCFullYear()
+    : referenceDate.getUTCFullYear();
   const items = articles.map((a) => ({
     id: a.id,
     judul: a.title,
@@ -114,7 +122,7 @@ Untuk setiap artikel isi:
 - "ringkasan": 1–2 kalimat tentang isi artikel, hanya dari teksnya.
 - "jenis": "acara" bila artikel tentang kegiatan pada tanggal tertentu (festival, konser, lomba, pameran, upacara, pertunjukan, penutupan jalan terjadwal); selain itu "berita".
 - "kategori": "fnb" (kuliner, restoran), "event" (acara), "entertainment" (hiburan, musik, wahana), atau "destination" (wisata, hotel, kebijakan, akses jalan).
-- "tanggalMulai" dan "tanggalSelesai" (YYYY-MM-DD): tanggal kegiatan yang TERTULIS di teks, bukan tanggal terbit. Bila yang tertulis hanya bulan dan tahun (mis. "Maret 2027"), pakai hari pertama bulan itu. Tidak tertulis = null.
+- "tanggalMulai" dan "tanggalSelesai" (YYYY-MM-DD): tanggal kegiatan yang TERTULIS di teks, bukan tanggal terbit. Bila yang tertulis hanya bulan dan tahun (mis. "Maret ${refYear + 1}"), pakai hari pertama bulan itu. Tidak tertulis = null.
 - "lokasi": tempat kegiatan, atau tempat atau usaha yang diberitakan, seperti tertulis di teks: {"nama": "...", "jenis": "tempat" | "wilayah", "provinsi": "...", "negara": "..."}.
   - Berita tentang usaha atau tempat tertentu (hotel, restoran, gedung, taman, pantai, jalan, desa, kecamatan, kota) memakai jenis "tempat": nama tempat itu ditambah desa, kecamatan, kota, atau kabupaten yang tertulis, bukan nama kabupatennya saja.
   - Jenis "wilayah" hanya untuk kebijakan, aturan, cuaca, atau keadaan yang berlaku untuk seluruh kabupaten/kota, provinsi, atau negara.
@@ -295,7 +303,16 @@ export async function loadCandidateNews(
     });
     scanned += page.length;
     for (const r of page) {
-      if (!isMarketRelevant({ title: r.article.title, text: (r.description ?? "").replace(/<[^>]+>/g, " ") })) continue;
+      if (
+        !isMarketRelevant({
+          title: r.article.title,
+          text: (r.description ?? "").replace(/<[^>]+>/g, " "),
+          publishedAt: r.article.publishedAt ?? null,
+          referenceDate: now,
+        })
+      ) {
+        continue;
+      }
       const { title, publisher } = splitNewsTitle(r.article.title);
       out.push({ id: r.id, version: r.version, title, publisher: publisher ?? "", publisherUrl: r.article.publisherUrl, publishedAt: r.article.publishedAt ?? now });
       if (out.length >= limit) break;
@@ -386,7 +403,7 @@ export async function readCandidateNews(options: { limit?: number; now?: Date } 
     let readings: Map<string, NewsReading>;
     try {
       // Suhu 0: penilaian berita yang sama harus sama pada setiap penyegaran.
-      const res = await generateWithRetry({ contents: buildNewsPrompt(site, outlets, inputs), config: { responseMimeType: "application/json" } });
+      const res = await generateWithRetry({ contents: buildNewsPrompt(site, outlets, inputs, now), config: { responseMimeType: "application/json" } });
       readings = parseNewsReadings(res.text ?? "", inputs);
     } catch (error) {
       const rawMsg = (error as Error).message;

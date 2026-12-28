@@ -23,6 +23,7 @@ import { averageWeek, hotelPeriods, vhpSection } from "./vhp-week.ts";
 import { rangeText } from "@/lib/format-date";
 import { lastVhpDay, loadHotelRooms, loadVhpWeeks } from "./vhp-load.ts";
 import { campaignImpact, impactMonths } from "./campaign-impact.ts";
+import { rollingBaselineMonth } from "./date-range.ts";
 import { monthPeriods } from "./monthly-analysis.ts";
 import { adsBalance, type AdsBalance, campaignReport, monthlyCampaigns, networkReport } from "./google-ads.ts";
 import { addDays } from "./metrics.ts";
@@ -308,15 +309,17 @@ async function addHotelResults(report: WeeklyReport, curr: Awaited<ReturnType<ty
 }
 
 /**
- * Laporan per bulan: every campaign next to room revenue FIT / WALK IN / OTA since January 2026 (owner,
- * 24 Nov). A source that cannot be read is said in the limits and leaves the rest of the report intact.
+ * Laporan per bulan: every campaign next to room revenue FIT / WALK IN / OTA pada jendela baseline dinamis
+ * (12 bulan bergulir terakhir). A source that cannot be read is said in the limits and leaves the rest of the report intact.
  */
 async function addImpact(report: WeeklyReport, refresh: boolean) {
   const propertyId = process.env.MARKETING_PROPERTY_ID?.trim();
   if (!propertyId) return; // marketingAccess() already refused the request
   try {
+    const today = todayIn(TZ);
     const last = await lastVhpDay(propertyId);
-    const slots = monthPeriods("2026-01", todayIn(TZ), last).filter((s) => s.hotel);
+    const baselineMonth = rollingBaselineMonth(today, last);
+    const slots = monthPeriods(baselineMonth, today, last).filter((s) => s.hotel);
     if (slots.length === 0) return;
     const untilKey = slots.at(-1)!.period.until;
     const loadImpact = async () => {

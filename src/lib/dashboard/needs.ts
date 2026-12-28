@@ -24,7 +24,7 @@ export function needs(input: {
   balance: { remaining: number; daysLeft: number | null } | null;
   /** Dipertahankan opsional untuk kompatibilitas pemanggil lama; pengingat import manual BOOKING BY WA dihapus 17 Des 2026. */
   waImport?: string | null | undefined;
-  /** True untuk akun baca-saja (GM / Owner). */
+  /** True untuk akun baca-saja (GM / Direksi). */
   readOnly?: boolean;
 }): { items: Need[]; note: string | null } {
   const items: Need[] = [];

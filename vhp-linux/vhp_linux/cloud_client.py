@@ -1738,7 +1738,7 @@ def _parse_nitehist_rf65(
 
 def _parse_rcv_to_gl_lines(
     j_headers: list[dict[str, Any]],
-    lines_by_jnr: dict[int, list[dict[str, Any]]],
+    lines_by_jnr: dict[tuple[str, int], list[dict[str, Any]]] | dict[int, list[dict[str, Any]]],
     inv_by_desc: dict[str, dict[str, Any]],
     sup_by_liefnr: dict[int, str],
     gl_acct_by_code: dict[str, str],
@@ -1755,7 +1755,10 @@ def _parse_rcv_to_gl_lines(
     for h in sorted(j_headers, key=lambda x: (str(x.get("datum") or ""), int(x.get("jnr") or 0))):
         jnr = int(h.get("jnr") or 0)
         datum = str(h.get("datum") or "")
-        for ln in lines_by_jnr.get(jnr, []):
+        hdr_lines = lines_by_jnr.get((datum, jnr))
+        if hdr_lines is None:
+            hdr_lines = lines_by_jnr.get(jnr, [])
+        for ln in hdr_lines:
             deb = round(float(ln.get("debit") or 0.0), 2)
             crd = round(float(ln.get("credit") or 0.0), 2)
             total_debit += deb
@@ -2553,7 +2556,7 @@ def sync_cloud_readonly_to_local(
             dt_h = str(h.get("datum") or "")
             wave2.append(
                 (
-                    f"rcvgl_{jnr}",
+                    f"rcvgl_{dt_h}_{jnr}",
                     "read-gl-journal1bl.p",
                     {"case-type": 1, "int1": jnr, "date1": dt_h, "date2": dt_h},
                 )
@@ -2653,7 +2656,8 @@ def sync_cloud_readonly_to_local(
     if sync_receiving_gl:
         seen_fa_accts: set[str] = set()
         for h in rcv_gl_headers:
-            for ln in w2.get(f"rcvgl_{int(h['jnr'])}", {}).get("t-gl-journal", []):
+            dt_h = str(h.get("datum") or "")
+            for ln in w2.get(f"rcvgl_{dt_h}_{int(h['jnr'])}", {}).get("t-gl-journal", []):
                 if float(ln.get("debit") or 0) > 0 and ";&&9;" in str(ln.get("bemerk") or ""):
                     ac = str(ln.get("fibukonto") or "").strip()
                     if ac and ac not in seen_fa_accts:
@@ -3197,8 +3201,10 @@ def sync_cloud_readonly_to_local(
                     code_a = str(a.get("fibukonto") or "").strip()
                     if code_a:
                         gl_acct_by_code[code_a] = str(a.get("bezeich") or "").strip()
-            lines_by_jnr = {
-                int(h["jnr"]): w2.get(f"rcvgl_{int(h['jnr'])}", {}).get("t-gl-journal", [])
+            lines_by_jnr: dict[tuple[str, int], list[dict[str, Any]]] = {
+                (str(h.get("datum") or ""), int(h["jnr"])): w2.get(
+                    f"rcvgl_{str(h.get('datum') or '')}_{int(h['jnr'])}", {}
+                ).get("t-gl-journal", [])
                 for h in rcv_gl_headers
             }
             parsed_rcv = _parse_rcv_to_gl_lines(
@@ -4968,9 +4974,14 @@ def fetch_cloud_receiving_gl(
         else {}
     )
     calls: list[tuple[str, str, dict[str, Any]]] = [
-        (f"j_{int(h['jnr'])}", "read-gl-journal1bl.p", {"case-type": 1, "int1": int(h["jnr"]), "date1": h["datum"], "date2": h["datum"]})
+        (
+            f"j_{h['datum']}_{int(h['jnr'])}",
+            "read-gl-journal1bl.p",
+            {"case-type": 1, "int1": int(h["jnr"]), "date1": h["datum"], "date2": h["datum"]},
+        )
         for h in j6
-        if f"jl_{int(h['jnr'])}" not in cached_jlines
+        if _gl_jline_cache_key(str(h["datum"]), int(h["jnr"])) not in cached_jlines
+        and f"jl_{int(h['jnr'])}" not in cached_jlines
     ]
     stock_in_wave2 = (not stock_in_wave1) and bool(eff_live_from and eff_live_to)
     if stock_in_wave2:
@@ -4990,19 +5001,23 @@ def fetch_cloud_receiving_gl(
             )
         )
     w2 = _call_cloud_readonly_batch(conn, settings, calls) if calls else {}
-    lines_by_jnr: dict[int, list[dict[str, Any]]] = {}
+    lines_by_jnr: dict[tuple[str, int], list[dict[str, Any]]] = {}
     for h in j6:
         jnr = int(h["jnr"])
-        if f"jl_{jnr}" in cached_jlines:
-            lines_by_jnr[jnr] = cached_jlines[f"jl_{jnr}"].get("t-gl-journal", [])
+        dt_h = str(h["datum"])
+        ck = _gl_jline_cache_key(dt_h, jnr)
+        if ck in cached_jlines:
+            lines_by_jnr[(dt_h, jnr)] = cached_jlines[ck].get("t-gl-journal", [])
+        elif f"jl_{jnr}" in cached_jlines:
+            lines_by_jnr[(dt_h, jnr)] = cached_jlines[f"jl_{jnr}"].get("t-gl-journal", [])
         else:
-            lines_by_jnr[jnr] = w2.get(f"j_{jnr}", {}).get("t-gl-journal", [])
+            lines_by_jnr[(dt_h, jnr)] = w2.get(f"j_{dt_h}_{jnr}", {}).get("t-gl-journal", [])
 
     fa_accts = sorted(
         {
             str(ln.get("fibukonto") or "").strip()
             for h in j6
-            for ln in lines_by_jnr.get(int(h["jnr"]), [])
+            for ln in lines_by_jnr.get((str(h["datum"]), int(h["jnr"])), [])
             if float(ln.get("debit") or 0) > 0 and ";&&9;" in str(ln.get("bemerk") or "") and str(ln.get("fibukonto") or "").strip()
         }
     )
@@ -6203,6 +6218,101 @@ def _is_active_gl_record(row: dict[str, Any]) -> bool:
         return False
 
 
+def _gl_jline_cache_key(datum: str, jnr: int) -> str:
+    """Kunci unik cache baris jurnal GL berbasis `(datum, jnr)` agar nomor `jnr` lintas tahun tidak saling menimpa."""
+    return f"jl_{str(datum).strip()[:10]}_{int(jnr)}"
+
+
+VHP_PNL_MIN_FISCAL_YEAR = 2026
+
+
+def _resolve_gl_fiscal_years(
+    accts: dict[str, dict[str, Any]] | list[dict[str, Any]],
+    acct_close_date: str | None,
+    bdate: str,
+) -> tuple[int, int, bool]:
+    """Menentukan `(actual_fiscal_year, last_yr_fiscal_year, is_post_close_year)` secara adaptif dari data VHP aktual.
+
+    Saat Close Year GL dijalankan di VHP (mis. menutup tahun 2026 sementara `htparam 597` masih `2026-12-31`
+    dan `bdate` berada di `2027-01-xx` atau bulan berikutnya, maupun Close Year dini pada akhir Desember),
+    VHP menggeser `actual[0..11]` menjadi tahun baru (`2027`, nol atau hanya berisi bulan yang sudah selesai
+    pada tahun berjalan) dan memindahkan seluruh 12 bulan tahun lalu (`2026`) ke `last-yr[0..11]`.
+    """
+    bdate_str = str(bdate)
+    bdate_year = int(bdate_str[:4])
+    bdate_month = int(bdate_str[5:7]) if len(bdate_str) >= 7 and bdate_str[5:7].isdigit() else 1
+    future_start_idx = max(1, min(11, bdate_month - 1))
+    clean_close = str(acct_close_date or "").strip()
+    has_close_date = bool(re.fullmatch(r"\d{4}-\d{2}-\d{2}", clean_close))
+    close_year = int(clean_close[:4]) if has_close_date else None
+    close_month = int(clean_close[5:7]) if has_close_date else None
+
+    rows = accts.values() if isinstance(accts, dict) else accts
+    last_yr_pnl_months: set[int] = set()
+    last_yr_has_dec = False
+    actual_all_zero = True
+    actual_future_months_zero = True
+    actual_dec_zero = True
+
+    for row in rows:
+        fs = int(row.get("fs-type") or 0)
+        if fs not in (7, 8, 9, 10):
+            continue
+        actuals = row.get("actual") or []
+        last_yrs = row.get("last-yr") or []
+        for m_idx in range(12):
+            a_val = float(actuals[m_idx] or 0.0) if m_idx < len(actuals) and actuals[m_idx] is not None else 0.0
+            if abs(a_val) >= 0.005:
+                actual_all_zero = False
+                if m_idx >= future_start_idx:
+                    actual_future_months_zero = False
+                if m_idx == 11:
+                    actual_dec_zero = False
+            ly_val = float(last_yrs[m_idx] or 0.0) if m_idx < len(last_yrs) and last_yrs[m_idx] is not None else 0.0
+            if abs(ly_val) >= 0.005:
+                last_yr_pnl_months.add(m_idx)
+                if m_idx == 11:
+                    last_yr_has_dec = True
+
+    has_significant_last_yr_pnl = len(last_yr_pnl_months) >= 2 or (len(last_yr_pnl_months) >= 1 and last_yr_has_dec)
+    has_any_last_yr_pnl = len(last_yr_pnl_months) >= 1
+    shifted_signal = (actual_all_zero and has_any_last_yr_pnl) or (
+        actual_future_months_zero and has_significant_last_yr_pnl
+    )
+
+    if close_year is not None and bdate_year > close_year:
+        # Close Year normal pasca Close Month Desember (`close_month == 12`, termasuk bila htparam 597 tertinggal
+        # hingga bulan-bulan berikutnya di tahun baru) atau seluruh actual[0..11] sudah di-reset nol sementara
+        # last-yr berisi tahun penuh (termasuk Desember).
+        if (
+            close_month == 12
+            and shifted_signal
+            and (not last_yr_has_dec or actual_dec_zero)
+        ) or (actual_all_zero and has_significant_last_yr_pnl and last_yr_has_dec):
+            actual_fiscal_year = close_year + 1
+            return actual_fiscal_year, actual_fiscal_year - 1, True
+
+    if (
+        close_year is not None
+        and close_year == bdate_year
+        and close_month == 12
+        and actual_all_zero
+        and has_significant_last_yr_pnl
+        and last_yr_has_dec
+    ):
+        # Close Year dini pada akhir Desember tahun berjalan (actual[0..11] sudah nol untuk tahun berikutnya
+        # dan last-yr[0..11] memuat seluruh tahun yang baru ditutup).
+        actual_fiscal_year = close_year + 1
+        return actual_fiscal_year, actual_fiscal_year - 1, True
+
+    if close_year is None:
+        actual_fiscal_year = bdate_year
+        return actual_fiscal_year, actual_fiscal_year - 1, shifted_signal
+
+    actual_fiscal_year = close_year
+    return actual_fiscal_year, actual_fiscal_year - 1, False
+
+
 def fetch_cloud_pnl_snapshot(
     conn: sqlite3.Connection,
     settings: Settings,
@@ -6268,21 +6378,30 @@ def fetch_cloud_pnl_snapshot(
             accts[fibu] = row
 
     # 2. Bangun baris bulanan Closed GL (fs-type 7, 8, 9, 10) untuk semua bulan tutup buku pada tahun fiskal GL aktif.
-    #    Memakai tahun dari accounting_close (htparam 597) agar saat masuk Jan tahun baru sebelum tutup tahun GL,
-    #    array gl-acct.actual[0..11] tahun lama tidak pernah melabeli bulan tahun baru sebagai closed_gl.
-    #    Untuk bulan lewat (ym < bdate[:7]) pada tahun fiskal GL aktif yang htparam 597-nya tertinggal,
-    #    deteksi otomatis juga aktif bila gl-acct.actual[m_idx] sudah terisi penuh (revenue + biaya >= 5 akun).
+    #    Memakai deteksi adaptif `_resolve_gl_fiscal_years` agar:
+    #    - Saat masuk Jan tahun baru sebelum Close Year, array `actual[0..11]` tahun lama tetap dilabeli tahun lalu.
+    #    - Begitu Close Year dijalankan (termasuk bila Close Month Des + Close Year pada hari yang sama), `last-yr[0..11]`
+    #      terbaca utuh untuk `last_yr_fiscal_year` (mis. 2026-01..2026-12) dan `actual[0..11]` untuk `actual_fiscal_year` (2027-01..).
     acct_close = closing_dates["accounting_close"]
-    gl_fiscal_year = int(acct_close[:4]) if acct_close else fiscal_year
-    max_closed_ym = acct_close[:7] if acct_close else f"{fiscal_year:04d}-12"
+    actual_fiscal_year, last_yr_fiscal_year, is_post_close_year = _resolve_gl_fiscal_years(
+        accts, acct_close, bdate
+    )
+    gl_fiscal_year = actual_fiscal_year
+    max_closed_ym = acct_close[:7] if acct_close else f"{actual_fiscal_year:04d}-12"
     current_bdate_ym = bdate[:7]
 
     closed_entries: list[dict[str, Any]] = []
     closed_month_set: set[str] = set()
-    if include_closed_year:
+
+    def _extract_closed_months(
+        target_year: int,
+        field_name: str,
+        *,
+        treat_all_nonzero_as_closed: bool = False,
+    ) -> None:
         for m_idx in range(12):
-            ym = f"{gl_fiscal_year:04d}-{m_idx + 1:02d}"
-            within_htparam = ym <= max_closed_ym
+            ym = f"{target_year:04d}-{m_idx + 1:02d}"
+            within_htparam = ym <= max_closed_ym or treat_all_nonzero_as_closed
             completed_past_month = ym < current_bdate_ym
             if not within_htparam and not completed_past_month:
                 continue
@@ -6293,8 +6412,8 @@ def fetch_cloud_pnl_snapshot(
                 fs = int(a.get("fs-type") or 0)
                 if fs not in (7, 8, 9, 10):
                     continue
-                actuals = a.get("actual") or []
-                raw_val = float(actuals[m_idx]) if m_idx < len(actuals) and actuals[m_idx] is not None else 0.0
+                arr = a.get(field_name) or []
+                raw_val = float(arr[m_idx]) if m_idx < len(arr) and arr[m_idx] is not None else 0.0
                 if abs(raw_val) < 0.005:
                     continue
                 # Normalisasi tanda kanonis: Revenue (fs=7) positif = credit - debit (-raw_val); Cost/Expense (fs=8,9,10) positif = debit - credit (raw_val).
@@ -6321,10 +6440,28 @@ def fetch_cloud_pnl_snapshot(
                         "amount": amount,
                     }
                 )
-            auto_detected_close = (not within_htparam) and completed_past_month and has_rev_acct and has_exp_acct and len(month_rows) >= 5
+            auto_detected_close = (
+                (not within_htparam)
+                and completed_past_month
+                and has_rev_acct
+                and has_exp_acct
+                and len(month_rows) >= 5
+            )
             if (within_htparam and month_rows) or auto_detected_close:
                 closed_month_set.add(ym)
                 closed_entries.extend(month_rows)
+
+    if include_closed_year:
+        if last_yr_fiscal_year >= VHP_PNL_MIN_FISCAL_YEAR and (
+            is_post_close_year
+            or (actual_fiscal_year == fiscal_year and last_yr_fiscal_year == fiscal_year - 1)
+        ):
+            _extract_closed_months(
+                last_yr_fiscal_year,
+                "last-yr",
+                treat_all_nonzero_as_closed=is_post_close_year,
+            )
+        _extract_closed_months(actual_fiscal_year, "actual")
 
     if closed_month_set:
         latest_closed_end = _month_end_iso(max(closed_month_set))
@@ -6345,7 +6482,13 @@ def fetch_cloud_pnl_snapshot(
         }
 
     target_hdrs: list[dict[str, Any]] = []
-    min_active_ym = f"{gl_fiscal_year:04d}-01"
+    min_active_ym = min(f"{gl_fiscal_year:04d}-01", eff_from[:7])
+    if acct_close and re.fullmatch(r"\d{4}-\d{2}-\d{2}", acct_close):
+        close_y, close_m = int(acct_close[:4]), int(acct_close[5:7])
+        next_open_y, next_open_m = (close_y + 1, 1) if close_m == 12 else (close_y, close_m + 1)
+        next_open_ym = f"{next_open_y:04d}-{next_open_m:02d}"
+        if next_open_ym < min_active_ym:
+            min_active_ym = next_open_ym
     max_active_ym = bdate[:7]
     for h in all_hdrs:
         if not _is_active_gl_record(h):
@@ -6359,10 +6502,17 @@ def fetch_cloud_pnl_snapshot(
         jt = int(h.get("jtype") or 0)
         refno = str(h.get("refno") or "").upper()
         bezeich = str(h.get("bezeich") or "").upper()
+        if ym in closed_month_set:
+            # Header sisa di gl-jouhdr untuk bulan yang sudah tutup buku tidak boleh menurunkan status closed_gl
+            # atau mengubah data_through tutup buku, tetapi detailnya tetap diindeks untuk cycle cache & drill-down parsial.
+            month_flags[ym]["has_close_month"] = True
+            if jt in _PNL_GL_JTYPES:
+                target_hdrs.append(h)
+            continue
         mf = month_flags.setdefault(
             ym,
             {
-                "has_close_month": ym in closed_month_set,
+                "has_close_month": False,
                 "has_out_to_gl": False,
                 "has_jv_inv": False,
                 "has_rcv_to_gl": False,
@@ -6385,7 +6535,7 @@ def fetch_cloud_pnl_snapshot(
 
     jline_calls = [
         (
-            f"jl_{int(h['jnr'])}",
+            _gl_jline_cache_key(str(h["datum"]), int(h["jnr"])),
             "read-gl-journal1bl.p",
             {
                 "case-type": 1,
@@ -6431,7 +6581,7 @@ def fetch_cloud_pnl_snapshot(
         ym = dt[:7]
         jt = int(h.get("jtype") or 0)
         hdr_desc = str(h.get("bezeich") or "")
-        for ln in jline_res.get(f"jl_{jnr}", {}).get("t-gl-journal", []):
+        for ln in jline_res.get(_gl_jline_cache_key(dt, jnr), {}).get("t-gl-journal", []):
             if not _is_active_gl_record(ln):
                 continue
             fibu = str(ln.get("fibukonto") or "").strip()
@@ -7269,8 +7419,19 @@ def fetch_cloud_report_archive(
                 continue
             accts_by_code[fibu] = row
 
-        # Filter header GL aktif untuk tahun fiskal aktif sampai business_date.
-        min_active_ym = f"{fiscal_year:04d}-01"
+        actual_fiscal_year, last_yr_fiscal_year, _is_post_close_year = _resolve_gl_fiscal_years(
+            accts_by_code, acct_close_date, bdate
+        )
+        fiscal_year = actual_fiscal_year
+
+        # Filter header GL aktif untuk tahun fiskal aktif + rentang permintaan + bulan terbuka pasca accounting_close_date.
+        min_active_ym = min(f"{fiscal_year:04d}-01", date_from[:7])
+        if acct_close_date and re.fullmatch(r"\d{4}-\d{2}-\d{2}", acct_close_date):
+            cy0, cm0 = int(acct_close_date[:4]), int(acct_close_date[5:7])
+            ny0, nm0 = (cy0 + 1, 1) if cm0 == 12 else (cy0, cm0 + 1)
+            next_open_ym = f"{ny0:04d}-{nm0:02d}"
+            if next_open_ym < min_active_ym:
+                min_active_ym = next_open_ym
         max_active_ym = bdate[:7]
         active_hdrs: list[dict[str, Any]] = []
         for h in jouhdr_rows:
@@ -7290,10 +7451,15 @@ def fetch_cloud_report_archive(
             if (gl_snap is not None and isinstance(gl_snap.get("jline_res"), dict))
             else {}
         )
-        missing_jline_hdrs = [h for h in active_hdrs if f"jl_{int(h['jnr'])}" not in cached_jlines]
+        missing_jline_hdrs = [
+            h
+            for h in active_hdrs
+            if _gl_jline_cache_key(str(h["datum"]), int(h["jnr"])) not in cached_jlines
+            and f"jl_{int(h['jnr'])}" not in cached_jlines
+        ]
         jline_calls = [
             (
-                f"jl_{int(h['jnr'])}",
+                _gl_jline_cache_key(str(h["datum"]), int(h["jnr"])),
                 "read-gl-journal1bl.p",
                 {
                     "case-type": 1,
@@ -7324,7 +7490,8 @@ def fetch_cloud_report_archive(
             jt = int(h.get("jtype") or 0)
             v_dr = 0.0
             v_cr = 0.0
-            for ln in jline_res.get(f"jl_{jnr}", {}).get("t-gl-journal", []):
+            jl_payload = jline_res.get(_gl_jline_cache_key(dt, jnr)) or jline_res.get(f"jl_{jnr}") or {}
+            for ln in jl_payload.get("t-gl-journal", []):
                 if not _is_active_gl_record(ln):
                     continue
                 fibu = str(ln.get("fibukonto") or "").strip()
@@ -7392,24 +7559,44 @@ def fetch_cloud_report_archive(
                 covered_movement_months.add(f"{cy:04d}-{cm:02d}")
                 cy, cm = (cy + 1, 1) if cm == 12 else (cy, cm + 1)
 
+        last_yr_bs_accounts: list[dict[str, Any]] = []
         for fibu, a in sorted(accts_by_code.items()):
             dept_no = int(a.get("deptnr") or 0)
             actual_raw = a.get("actual") or []
             last_yr_raw = a.get("last-yr") or []
             actual_months = [round(float(actual_raw[i] or 0.0), 2) if i < len(actual_raw) else 0.0 for i in range(12)]
-            opening_balance = round(float(last_yr_raw[11] or 0.0), 2) if len(last_yr_raw) > 11 else 0.0
+            last_yr_months = [round(float(last_yr_raw[i] or 0.0), 2) if i < len(last_yr_raw) else 0.0 for i in range(12)]
+            opening_balance = last_yr_months[11]
+            acct_name = str(a.get("bezeich") or "").strip()
+            fs_type = int(a.get("fs-type") or 0)
+            dept_name = gl_dept_map.get(dept_no, f"DEPT {dept_no}")
             gl_bs_accounts.append(
                 {
-                    "fiscal_year": fiscal_year,
+                    "fiscal_year": actual_fiscal_year,
                     "fibukonto": fibu,
-                    "account_name": str(a.get("bezeich") or "").strip(),
-                    "fs_type": int(a.get("fs-type") or 0),
+                    "account_name": acct_name,
+                    "fs_type": fs_type,
                     "dept_no": dept_no,
-                    "dept_name": gl_dept_map.get(dept_no, f"DEPT {dept_no}"),
+                    "dept_name": dept_name,
                     "opening_balance": opening_balance,
                     "actual_months": actual_months,
                 }
             )
+            if any(abs(v) >= 0.005 for v in last_yr_months):
+                last_yr_bs_accounts.append(
+                    {
+                        "fiscal_year": last_yr_fiscal_year,
+                        "fibukonto": fibu,
+                        "account_name": acct_name,
+                        "fs_type": fs_type,
+                        "dept_no": dept_no,
+                        "dept_name": dept_name,
+                        "opening_balance": None,
+                        "actual_months": last_yr_months,
+                    }
+                )
+        if last_yr_bs_accounts:
+            gl_bs_accounts.extend(last_yr_bs_accounts)
 
         for (ym, dt, jt, fibu), (dr, cr) in sorted(mov_agg.items()):
             gl_bs_movements.append(
@@ -7429,6 +7616,7 @@ def fetch_cloud_report_archive(
         b_obj = date.fromisoformat(bdate)
         rp_start = date(b_obj.year, b_obj.month, 1).isoformat()
         rp_end = date(b_obj.year + 1, b_obj.month, 1) - timedelta(days=1)
+        open_bills_from = (b_obj - timedelta(days=90)).isoformat()
         m_calls: list[tuple[str, str, dict[str, Any]]] = [
             ("hotel", "read-hotelinfobl.p", {}),
             ("gl_fstype", "read-gl-fstypebl.p", {"case-type": 2, "int1": 0, "char1": "", "char2": ""}),
@@ -7445,7 +7633,7 @@ def fetch_cloud_report_archive(
                     "reslinNo": 0,
                     "actFlag": 0,
                     "roomNo": "",
-                    "datum1": f"{fiscal_year:04d}-01-01",
+                    "datum1": open_bills_from,
                     "datum2": bdate,
                     "saldo1": 0,
                     "saldo2": 0,

@@ -144,15 +144,11 @@ describe("IconRail Knowledge Graph item", () => {
 });
 
 describe("TopBar role and username display", () => {
-  it("formats gm/owner cleanly with Indonesian role labels while keeping Keluar active", () => {
+  it("formats gm/direksi cleanly with Indonesian role labels while keeping Keluar active", () => {
     const gmHtml = renderToStaticMarkup(createElement(TopBar, { username: "gm", role: "staff", propertyName: "Sanghyang", readOnly: true }));
     expect(gmHtml).toContain("Selamat datang, GM · Hanya Lihat");
     expect(gmHtml).toContain(">G</div>");
     expect(gmHtml).toContain("Keluar");
-
-    const ownerHtml = renderToStaticMarkup(createElement(TopBar, { username: "owner", role: "staff", propertyName: "Sanghyang", readOnly: true }));
-    expect(ownerHtml).toContain("Selamat datang, Direksi · Hanya Lihat");
-    expect(ownerHtml).toContain(">D</div>");
 
     const direksiHtml = renderToStaticMarkup(createElement(TopBar, { username: "direksi", role: "staff", propertyName: "Sanghyang", readOnly: true }));
     expect(direksiHtml).toContain("Selamat datang, Direksi · Hanya Lihat");

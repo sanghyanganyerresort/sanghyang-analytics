@@ -28,8 +28,10 @@ const addDays = (iso: string, n: number) => {
   return d.toISOString().slice(0, 10);
 };
 const dayMonth = (iso: string) => `${Number(iso.slice(8, 10))} ${MONTHS[Number(iso.slice(5, 7)) - 1]}`;
+const dayMonthYear = (iso: string) => `${dayMonth(iso)} ${iso.slice(0, 4)}`;
 export const dayName = (iso: string) => `${DAYS[new Date(`${iso}T00:00:00Z`).getUTCDay()]} ${dayMonth(iso)}`;
 const spanName = (a: string, b: string) => (a === b ? dayMonth(a) : a.slice(0, 7) === b.slice(0, 7) ? `${Number(a.slice(8, 10))}–${dayMonth(b)}` : `${dayMonth(a)}–${dayMonth(b)}`);
+const spanLabel = (a: string, b: string) => (a.slice(0, 4) !== b.slice(0, 4) ? `${dayMonthYear(a)}–${dayMonthYear(b)}` : spanName(a, b));
 const monthEnd = (iso: string) => addDays(`${addDays(`${iso.slice(0, 7)}-28`, 4).slice(0, 7)}-01`, -1);
 const pct = (now: number, before: number) => (before > 0 ? ((now - before) / before) * 100 : null);
 
@@ -75,9 +77,10 @@ export function chartPoints(
         }
       }
       const full = found === 7;
-      const label = spanName(from, to);
+      const label = spanLabel(from, to);
+      const short = spanName(from, to);
       const changePct: number | null = full && prev?.full ? pct(value, prev.value) : null;
-      points.push({ start: from, end: to, label, short: label, value: found ? value : null, changePct, against: changePct === null ? null : prev!.label });
+      points.push({ start: from, end: to, label, short, value: found ? value : null, changePct, against: changePct === null ? null : prev!.label });
       prev = { value, full, label };
       from = addDays(to, 1);
     }

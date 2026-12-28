@@ -1833,8 +1833,14 @@ def test_fetch_cloud_report_archive_enforces_readonly_and_filters_active_gl() ->
     assert res["accounting_close_date"] == "2026-10-31"
     assert res["daily_archives"][0]["nitehist_reports"]["25"] == ["ROOM 101 BUDI SANTOSO"]
     assert len(res["daily_archives"][0]["out_of_order"]) == 1
-    assert len(res["gl_bs_accounts"]) == 2
-    assert res["gl_bs_accounts"][0]["opening_balance"] == 500000.0
+    fy2026_accts = [a for a in res["gl_bs_accounts"] if a["fiscal_year"] == 2026]
+    fy2025_accts = [a for a in res["gl_bs_accounts"] if a["fiscal_year"] == 2025]
+    assert len(fy2026_accts) == 2
+    assert fy2026_accts[0]["opening_balance"] == 500000.0
+    assert len(fy2025_accts) == 1
+    assert fy2025_accts[0]["fibukonto"] == "11001001"
+    assert fy2025_accts[0]["opening_balance"] is None
+    assert fy2025_accts[0]["actual_months"][11] == 500000.0
     assert "2026-11" in res["covered_movement_months"]
     assert "2026-12" in res["covered_movement_months"]
     assert res["master_snapshot"]["hotel_info"]["htl-city"] == "Serang"

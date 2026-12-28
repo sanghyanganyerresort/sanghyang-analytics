@@ -547,7 +547,7 @@ export const reportArchiveGlBsAccountSchema = z.object({
   fs_type: z.number().int().min(0).max(15),
   dept_no: z.number().int().default(0),
   dept_name: z.string().default(""),
-  opening_balance: finiteNumber.optional().default(0),
+  opening_balance: finiteNumber.nullable().optional(),
   actual_months: z.array(finiteNumber).default([]),
 });
 

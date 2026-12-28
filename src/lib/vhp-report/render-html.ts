@@ -765,6 +765,18 @@ export function buildMarkedVhpBodyHtml(input: MarkedVhpReportInput): {
 
   const glAccountsByYear = new Map<number, Map<string, NormalizedGlAccount>>();
   const glAccountsMap = new Map<string, NormalizedGlAccount>();
+  const shouldReplaceCoaMeta = (prev: NormalizedGlAccount | undefined, next: NormalizedGlAccount): boolean => {
+    if (!prev) return true;
+    const prevYr = prev.fiscalYear ?? -Infinity;
+    const nextYr = next.fiscalYear ?? -Infinity;
+    if (nextYr === endYear) return true;
+    if (prevYr === endYear) return false;
+    const prevLeEnd = prevYr <= endYear;
+    const nextLeEnd = nextYr <= endYear;
+    if (nextLeEnd && !prevLeEnd) return true;
+    if (!nextLeEnd && prevLeEnd) return false;
+    return nextYr > prevYr;
+  };
   for (const raw of input.glAccounts ?? []) {
     const acc = normalizeGlAccount(raw);
     if (!acc.fibukonto) continue;
@@ -775,21 +787,52 @@ export function buildMarkedVhpBodyHtml(input: MarkedVhpReportInput): {
       glAccountsByYear.set(yr, yrMap);
     }
     yrMap.set(acc.fibukonto, acc);
-    // Utamakan metadata COA milik endYear bila tersedia
-    if (!glAccountsMap.has(acc.fibukonto) || yr === endYear) {
+    // Utamakan metadata COA milik endYear, lalu tahun fiskal terbaru <= endYear agar akun Neraca tidak pernah jatuh ke fsType: 9
+    if (shouldReplaceCoaMeta(glAccountsMap.get(acc.fibukonto), acc)) {
       glAccountsMap.set(acc.fibukonto, acc);
     }
   }
 
+  // Indeks ketersediaan saldo tutup buku bulanan & saldo pembuka per tahun fiskal secara seragam lintas akun BS (fsType 1..6)
+  // agar fallback Desember <-> openingBalance tahun berikutnya konsisten 100% di semua akun (Neraca tetap imbang Rp 0,00).
+  const yearHasBsActualAt = (yr: number, monthIdx: number): boolean => {
+    const yrMap = glAccountsByYear.get(yr);
+    if (!yrMap) return false;
+    for (const acc of yrMap.values()) {
+      if (acc.fsType >= 1 && acc.fsType <= 6 && Math.abs(getActualAt(acc, monthIdx)) >= 0.005) {
+        return true;
+      }
+    }
+    return false;
+  };
+  const yearHasBsOpening = (yr: number): boolean => {
+    const yrMap = glAccountsByYear.get(yr);
+    if (!yrMap) return false;
+    for (const acc of yrMap.values()) {
+      if (acc.fsType >= 1 && acc.fsType <= 6 && Math.abs(acc.openingBalance) >= 0.005) {
+        return true;
+      }
+    }
+    return false;
+  };
+
   const getClosedBsAt = (ac: string, targetYear: number, targetMonthIdx: number): number => {
     if (targetMonthIdx < 0 || targetMonthIdx > 11) return 0;
     const direct = glAccountsByYear.get(targetYear)?.get(ac);
-    if (direct) return getActualAt(direct, targetMonthIdx);
-    // Saldo penutupan Desember tahun sebelumnya disimpan di openingBalance (last-yr[11]) pada tahun targetYear + 1
     if (targetMonthIdx === 11) {
       const nextYr = glAccountsByYear.get(targetYear + 1)?.get(ac);
+      if (yearHasBsActualAt(targetYear, 11)) {
+        return direct ? getActualAt(direct, 11) : 0;
+      }
+      // Saldo penutupan Desember tahun sebelumnya disimpan di openingBalance (last-yr[11]) pada tahun targetYear + 1
+      if (yearHasBsOpening(targetYear + 1)) {
+        return nextYr ? nextYr.openingBalance : 0;
+      }
+      if (direct) return getActualAt(direct, 11);
       if (nextYr) return nextYr.openingBalance;
+      return 0;
     }
+    if (direct) return getActualAt(direct, targetMonthIdx);
     return 0;
   };
 
@@ -825,18 +868,31 @@ export function buildMarkedVhpBodyHtml(input: MarkedVhpReportInput): {
     credit: parseNum(m.credit),
   }));
 
+  const sortedAvailableCoaYears = Array.from(glAccountsByYear.keys()).sort((a, b) => b - a);
   for (const m of normalizedMovements) {
     if (m.fibukonto && !glAccountsMap.has(m.fibukonto)) {
-      glAccountsMap.set(m.fibukonto, {
-        fiscalYear: endYear,
-        fibukonto: m.fibukonto,
-        name: m.fibukonto,
-        fsType: 9,
-        deptNo: 0,
-        deptName: "",
-        openingBalance: 0,
-        actualMonths: [],
-      });
+      let fallbackAcc: NormalizedGlAccount | undefined;
+      for (const yr of sortedAvailableCoaYears) {
+        const hit = glAccountsByYear.get(yr)?.get(m.fibukonto);
+        if (hit) {
+          fallbackAcc = hit;
+          break;
+        }
+      }
+      if (fallbackAcc) {
+        glAccountsMap.set(m.fibukonto, fallbackAcc);
+      } else {
+        glAccountsMap.set(m.fibukonto, {
+          fiscalYear: endYear,
+          fibukonto: m.fibukonto,
+          name: m.fibukonto,
+          fsType: 9,
+          deptNo: 0,
+          deptName: "",
+          openingBalance: 0,
+          actualMonths: [],
+        });
+      }
     }
   }
 
@@ -2812,9 +2868,12 @@ export function buildMarkedVhpBodyHtml(input: MarkedVhpReportInput): {
     ["Shareholders' Capital, Retained & Closed Earnings", fmtNum(totEqOpen, 2), fmtNum(totEqMov, 2), fmtNum(totEqEnd, 2), pctAssets(totEqEnd)],
   ];
 
-  if (periodMode === "open" && Math.abs(openingUnclosedPnl) >= 0.005) {
+  if ((periodMode === "open" || isPartialClosedWithDailyMov) && Math.abs(openingUnclosedPnl) >= 0.005) {
+    const openingPnlRowLabel = isPartialClosedWithDailyMov
+      ? `Opening Unclosed P&L (After ${formatDateShort(monthEndIso(prevYear, prevMonthIdx))} Before ${formatDateShort(startDate)})`
+      : `Opening Unclosed P&L (After ${closeDateShort} Before ${formatDateShort(startDate)})`;
     bsSumRows.push([
-      `Opening Unclosed P&L (After ${closeDateShort} Before ${formatDateShort(startDate)})`,
+      openingPnlRowLabel,
       fmtNum(openingUnclosedPnl, 2),
       "0.00",
       fmtNum(openingUnclosedPnl, 2),
@@ -2822,8 +2881,9 @@ export function buildMarkedVhpBodyHtml(input: MarkedVhpReportInput): {
     ]);
   }
 
-  const periodPnlRowLabel =
-    periodMode === "closed"
+  const periodPnlRowLabel = isPartialClosedWithDailyMov
+    ? `Period Net Profit / (Loss) (${periodStr})`
+    : periodMode === "closed"
       ? "Net Profit / (Loss) — Rolled into Closed Equity"
       : periodMode === "cross_boundary"
         ? `Unclosed Net Profit / (Loss) (After ${closeDateShort} s.d. ${endDateShort})`

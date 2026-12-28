@@ -114,8 +114,8 @@ describe("API /api/sync/all (GET & POST)", () => {
     expect(rGm.status).toBe(403);
     expect(await rGm.json()).toEqual({ ok: false, error: READ_ONLY_FORBIDDEN_MESSAGE });
 
-    // Owner, Direksi, dan amy (strictDataSheetsOnly) -> 403
-    for (const u of ["owner", "direksi", "amy"]) {
+    // Direksi dan amy (strictDataSheetsOnly) -> 403
+    for (const u of ["direksi", "amy"]) {
       activeUser = { id: `u-${u}`, role: "staff", propertyId: PROP_ID, propertyName: "Sanghyang", username: u };
       const r = await handlers.GET(new NextRequest("http://127.0.0.1:3001/api/sync/all"));
       expect(r.status, u).toBe(403);

@@ -121,8 +121,8 @@ describe("API /api/marketing-schedule (GET, POST, PATCH, DELETE, sync-social)", 
       expect(r401.status).toBe(401);
       assertPrivateHeaders(r401);
 
-      // Owner & Direksi -> 403
-      for (const u of ["owner", "direksi"]) {
+      // Direksi -> 403
+      for (const u of ["direksi"]) {
         activeUser = { id: `u-${u}`, role: "staff", propertyId: PROP_ID, propertyName: "Sanghyang", username: u };
         const r403 = await handlers.GET(new Request("http://127.0.0.1:3001/api/marketing-schedule"));
         expect(r403.status, u).toBe(403);
@@ -158,7 +158,7 @@ describe("API /api/marketing-schedule (GET, POST, PATCH, DELETE, sync-social)", 
       expect(deptBody.data.defaultOutletKey).toBe("sunset-grill");
     });
 
-    it("menolak POST untuk anon (401), GM (403 read-only), owner/direksi (403), dan payload invalid (400)", async () => {
+    it("menolak POST untuk anon (401), GM (403 read-only), direksi (403), dan payload invalid (400)", async () => {
       const createItem = vi.fn();
       const invalidate = vi.fn();
       const handlers = createMarketingScheduleHandlers({
@@ -197,16 +197,16 @@ describe("API /api/marketing-schedule (GET, POST, PATCH, DELETE, sync-social)", 
       expect(rGm.status).toBe(403);
       expect(await rGm.json()).toEqual({ ok: false, error: READ_ONLY_FORBIDDEN_MESSAGE });
 
-      // Owner -> 403 forbidden
-      activeUser = { id: "u-owner", role: "staff", propertyId: PROP_ID, propertyName: "Sanghyang", username: "owner" };
-      const rOwner = await handlers.POST(
+      // Direksi -> 403 forbidden
+      activeUser = { id: "u-direksi", role: "staff", propertyId: PROP_ID, propertyName: "Sanghyang", username: "direksi" };
+      const rDireksi = await handlers.POST(
         new Request("http://127.0.0.1:3001/api/marketing-schedule", {
           method: "POST",
           body: JSON.stringify(validPayload),
         }),
       );
-      expect(rOwner.status).toBe(403);
-      expect(await rOwner.json()).toEqual({ ok: false, error: RESTRICTED_FEATURE_FORBIDDEN_MESSAGE });
+      expect(rDireksi.status).toBe(403);
+      expect(await rDireksi.json()).toEqual({ ok: false, error: RESTRICTED_FEATURE_FORBIDDEN_MESSAGE });
 
       // Validasi Zod 400 untuk tanggal terbalik & JSON rusak
       activeUser = { id: "u-gita", role: "staff", propertyId: PROP_ID, propertyName: "Sanghyang", username: "gita" };
@@ -744,8 +744,8 @@ describe("API /api/marketing-schedule (GET, POST, PATCH, DELETE, sync-social)", 
       assertPrivateHeaders(rGm);
       expect(await rGm.json()).toEqual({ ok: false, error: READ_ONLY_FORBIDDEN_MESSAGE });
 
-      // Owner & Direksi -> 403
-      for (const u of ["owner", "direksi"]) {
+      // Direksi -> 403
+      for (const u of ["direksi"]) {
         activeUser = { id: `u-${u}`, role: "staff", propertyId: PROP_ID, propertyName: "Sanghyang", username: u };
         const r403 = await handlers.POST(
           new Request("http://127.0.0.1:3001/api/marketing-schedule/adopt-social", {
@@ -799,7 +799,7 @@ describe("API /api/marketing-schedule (GET, POST, PATCH, DELETE, sync-social)", 
   });
 
   describe("POST /api/marketing-schedule/sync-social", () => {
-    it("menolak anon (401), GM (403), owner/direksi (403), dan mengembalikan hasil sinkron idempoten (200) bagi staf dengan preloadedCollected", async () => {
+    it("menolak anon (401), GM (403), direksi (403), dan mengembalikan hasil sinkron idempoten (200) bagi staf dengan preloadedCollected", async () => {
       const collectedSnapshot = {
         candidates: [],
         metaConnectedAccounts: ["sanghyangresort"],
@@ -838,8 +838,8 @@ describe("API /api/marketing-schedule (GET, POST, PATCH, DELETE, sync-social)", 
           .status,
       ).toBe(401);
 
-      // GM & Owner & Direksi -> 403
-      for (const u of ["gm", "owner", "direksi"]) {
+      // GM & Direksi -> 403
+      for (const u of ["gm", "direksi"]) {
         activeUser = { id: `u-${u}`, role: "staff", propertyId: PROP_ID, propertyName: "Sanghyang", username: u };
         const res = await handlers.POST(
           new Request("http://127.0.0.1:3001/api/marketing-schedule/sync-social", { method: "POST" }),
@@ -933,7 +933,7 @@ describe("API /api/marketing-schedule (GET, POST, PATCH, DELETE, sync-social)", 
       },
     };
 
-    it("menolak anon (401), owner & direksi (403), mengizinkan gm/rahadika/farras (200) dengan header privat, dan mengembalikan 500 saat galat DB", async () => {
+    it("menolak anon (401), direksi (403), mengizinkan gm/rahadika/farras (200) dengan header privat, dan mengembalikan 500 saat galat DB", async () => {
       const loadCatalog = vi.fn(async () => sampleCatalog);
       const handlers = createMarketingScheduleVhpCatalogHandlers({
         getUser: async () => activeUser,
@@ -945,8 +945,8 @@ describe("API /api/marketing-schedule (GET, POST, PATCH, DELETE, sync-social)", 
       expect(r401.status).toBe(401);
       assertPrivateHeaders(r401);
 
-      // Owner & Direksi -> 403
-      for (const u of ["owner", "direksi"]) {
+      // Direksi -> 403
+      for (const u of ["direksi"]) {
         activeUser = { id: `u-${u}`, role: "staff", propertyId: PROP_ID, propertyName: "Sanghyang", username: u };
         const r403 = await handlers.GET(new Request("http://127.0.0.1:3001/api/marketing-schedule/vhp-catalog"));
         expect(r403.status, u).toBe(403);

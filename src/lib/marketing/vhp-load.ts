@@ -6,15 +6,30 @@ import { withPropertySupabaseCache, type AdminSupabaseClient } from "@/lib/cache
 import { CACHE_TAGS, CACHE_TTL } from "@/lib/cache/tags";
 import { occupancy } from "@/lib/dashboard/occupancy";
 import { getNightsOf } from "@/lib/dashboard/occupancy-query";
-import { addDays } from "./metrics.ts";
+import { addDays, todayIn } from "./metrics.ts";
 import type { HotelRooms } from "./campaign-impact.ts";
 import type { MonthSlot } from "./monthly-analysis.ts";
 import { AD_GUESTS, countRoomNights, type LodgingRow, type SegmentRow, type VhpWeek } from "./vhp-week.ts";
 import type { Period } from "./weekly-report.ts";
 
 const PAGE = 1000;
-/** Baseline of the averages, as decided by the user on 2026-11-18 (VHP data before 2026 is not used). */
-export const BASELINE = "2026-01-01";
+/** Awal operasi data VHP di Sanghyang Analytics (data pra-2026 tidak digunakan, keputusan pemilik 18 Nov 2026). */
+export const VHP_DATA_EPOCH = "2026-01-01";
+
+/**
+ * Awal jendela bergulir untuk rata-rata mingguan VHP: 1 Januari dari (tahun acuan - 1),
+ * tetapi tidak lebih awal dari awal operasi data (2026-01-01).
+ * Menjaga jendela kueri tetap 12–24 bulan pada 2026–2035+ tanpa pertumbuhan tak terbatas.
+ */
+export function vhpBaselineStart(reference?: string | Date, timezone = "Asia/Jakarta"): string {
+  const refIso =
+    typeof reference === "string" && /^\d{4}-\d{2}-\d{2}$/.test(reference)
+      ? reference
+      : todayIn(timezone, reference instanceof Date ? reference : new Date());
+  const refYear = Number(refIso.slice(0, 4));
+  const candidate = `${refYear - 1}-01-01`;
+  return candidate < VHP_DATA_EPOCH ? VHP_DATA_EPOCH : candidate;
+}
 
 async function paged<T>(page: (from: number, to: number) => PromiseLike<{ data: unknown; error: { message: string } | null }>): Promise<T[]> {
   const out: T[] = [];
@@ -54,8 +69,10 @@ const loadVhpWeeksByKey = cache(
       query: async (supabase) => {
         const curr: Period = { since: currSince, until: currUntil };
         const prev: Period = { since: prevSince, until: prevUntil };
-        const range: Period = { since: BASELINE, until: curr.until };
-        const from = prev.since < BASELINE ? prev.since : BASELINE;
+        const baseline = vhpBaselineStart(curr.until);
+        const range: Period = { since: baseline, until: curr.until };
+        const from = [baseline, prev.since, curr.since].sort()[0];
+        const to = [curr.until, prev.until].sort().at(-1)!;
         // OCC and ARR are extra: if they cannot be read, those rows stay empty and the rest of the table shows.
         const stay = (p: Period) => getNightsOf(propertyId, p.since, p.until, AD_GUESTS).then(occupancy).catch(() => null);
         const [last, lodging, segCurr, segPrev, segRange, stayCurr, stayPrev] = await Promise.all([
@@ -69,7 +86,7 @@ const loadVhpWeeksByKey = cache(
               .eq("outlet_name", "Front Office")
               .eq("art_no", "100")
               .gte("sale_date", addDays(from, -1))
-              .lte("sale_date", curr.until)
+              .lte("sale_date", to)
               .order("id", { ascending: true })
               .range(a, b),
           ),

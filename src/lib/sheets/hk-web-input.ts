@@ -341,8 +341,10 @@ const MAX_BATCH_ENTRIES = 300;
 /**
  * Keputusan pemilik (13 Des 2026): seluruh /data-sheets dibuka untuk pengisian mundur (backdate) tanpa batasan hari.
  * Hanya tanggal/bulan masa depan yang tetap ditolak. Selaras dengan `_stock_earliest_input_date` & `_assert_stock_period_open` (migrasi 0126).
+ * Masa tenggang sinkronisasi otomatis VHP Cloud diselaraskan ke 8 hari (tutup buku VHP tgl 1–8; mulai tgl 9 acuan tunggal VHP, ADR-015).
  */
-export const STOCK_BACKDATE_GRACE_DAYS = 3;
+export const VHP_AUTO_SYNC_GRACE_DAYS = 8;
+export const STOCK_BACKDATE_GRACE_DAYS = VHP_AUTO_SYNC_GRACE_DAYS;
 export const STOCK_INPUT_OPEN_FROM: string | null = "2000-01-01";
 
 /** Tanggal paling lama yang boleh diisi (terbuka penuh tanpa batas backdate 3 hari; hanya bulan/tanggal masa depan yang ditolak). */
@@ -556,23 +558,44 @@ export function validateStockPeriodNotLocked(
   return null;
 }
 
+/** Mengembalikan tanggal pertama bulan kalender sebelumnya (`YYYY-MM-01`) dari sebuah tanggal ISO. */
+export function previousPeriodMonthIso(isoDate: string): string | null {
+  if (!isValidIsoDate(isoDate)) return null;
+  const year = Number(isoDate.slice(0, 4));
+  const month = Number(isoDate.slice(5, 7));
+  const dt = new Date(Date.UTC(year, month - 2, 1));
+  return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, "0")}-01`;
+}
+
 /**
  * Penjaga khusus sinkronisasi otomatis latar belakang VHP Cloud (`ingest.ts`, `pos-audit-persist.ts`):
- * memastikan proses otomatis VHP hanya memutasi/prune bulan berjalan atau masa tenggang akhir bulan (+3 hari)
- * tanpa menyentuh bulan arsip lampau, sementara input manual pengguna di `/data-sheets` tetap bebas backdate.
+ * memastikan proses otomatis VHP hanya memutasi/prune bulan berjalan, bulan dalam masa tenggang
+ * tutup buku (+8 hari = tgl 1–8 sesuai ADR-015), atau bulan yang masih terbuka pada `activeVhpInventoryPeriodMonth`
+ * tanpa pernah menyentuh bulan masa depan maupun bulan arsip yang sudah ditutup.
  */
 export function isVhpAutoSyncPeriodOpen(
   periodMonth: string,
   todayIso: string,
-  graceDays = STOCK_BACKDATE_GRACE_DAYS,
+  graceDays = VHP_AUTO_SYNC_GRACE_DAYS,
+  activeVhpInventoryPeriodMonth?: string | null,
 ): boolean {
   if (!isValidIsoDate(periodMonth) || !periodMonth.endsWith("-01")) return false;
   if (!isValidIsoDate(todayIso)) return true;
   const monthStart = `${periodMonth.slice(0, 7)}-01`;
-  if (todayIso < monthStart) return false;
+  const currentMonthWib = `${todayIso.slice(0, 7)}-01`;
+  if (monthStart > currentMonthWib || todayIso < monthStart) return false;
   const monthEnd = monthEndIso(monthStart);
   const deadline = addDaysIso(monthEnd, Math.max(0, Math.floor(graceDays)));
-  return todayIso <= deadline;
+  if (todayIso <= deadline) return true;
+  if (
+    activeVhpInventoryPeriodMonth &&
+    isValidIsoDate(activeVhpInventoryPeriodMonth) &&
+    activeVhpInventoryPeriodMonth.endsWith("-01") &&
+    monthStart >= activeVhpInventoryPeriodMonth
+  ) {
+    return true;
+  }
+  return false;
 }
 
 /** Menggabungkan pilihan chip lokasi & ketikan bebas tanpa duplikat dengan pemisah " & " (selaras hkLocationShares). */
@@ -1951,30 +1974,36 @@ export function formatOutgoingMissingVhpSentence(
 }
 
 /**
- * Mulai tanggal 9 setiap bulan (ADR-015 §3.2), memantau seluruh Outgoing manual (`web_manual`)
- * bulan berjalan (`1–31`) yang belum tercatat di VHP Cloud (atau berbeda qty sebelum sinkron berikutnya).
- * - Pada tanggal 1–8 (`todayDay < 9`): selalu mengembalikan `[]` agar lonceng tidak muncul saat masa input manual.
- * - Mulai tanggal 9 (`todayDay >= 9`): kategori terbalik `"only_vhp"` ("Hanya di VHP") dihapus total karena VHP
- *   menjadi acuan tunggal yang otomatis diposting ke aplikasi; setiap baris menyertakan `actorUsernames`.
+ * Memantau Outgoing manual (`web_manual`) yang belum tercatat di VHP Cloud (atau berbeda qty) sesuai ADR-015 §3.2:
+ * - Mulai tanggal 9 (`todayDay >= 9`): memantau bulan berjalan (`1–31`).
+ * - Pada tanggal 1–8 (`todayDay < 9`): tetap memantau Outgoing manual bulan sebelumnya (mis. 28–31 Des selama masa
+ *   rekonsiliasi 1–8 Jan), sambil tetap menyembunyikan Outgoing manual tgl 1–8 bulan berjalan.
+ * - Kategori terbalik `"only_vhp"` ("Hanya di VHP") dihapus total karena VHP menjadi acuan tunggal; setiap baris
+ *   menyertakan `actorUsernames`.
  */
 export function computeOutgoingDay1To8Discrepancies(params: {
   todayIso: string;
   manualTransfers: readonly OutgoingCompareRow[];
   vhpTransfers: readonly OutgoingCompareRow[];
   allowedStores?: ReadonlySet<WebStockStore>;
-  /** Batas tanggal kalender tertinggi dalam bulan aktif (bawaan `31` agar mencakup tgl 1–8 dan 9–31). */
+  /** Batas tanggal kalender tertinggi dalam bulan target (bawaan `31` agar mencakup tgl 1–8 dan 9–31). */
   maxDay?: number;
 }): OutgoingDay1To8Discrepancy[] {
   const { todayIso, manualTransfers, vhpTransfers, allowedStores } = params;
   if (!isValidIsoDate(todayIso)) return [];
   const todayDay = Number(todayIso.slice(8, 10));
-  if (todayDay < 9) return [];
+  if (!Number.isInteger(todayDay) || todayDay < 1) return [];
 
   const maxDay = Math.max(1, Math.min(31, Math.trunc(params.maxDay ?? 31)));
-  const activeYm = todayIso.slice(0, 7);
+  let targetYm = todayIso.slice(0, 7);
+  if (todayDay < 9) {
+    const prevMonth = previousPeriodMonthIso(todayIso);
+    if (!prevMonth) return [];
+    targetYm = prevMonth.slice(0, 7);
+  }
   const inWindow = (r: OutgoingCompareRow) => {
     if (!isValidIsoDate(r.transfer_date)) return false;
-    if (r.transfer_date.slice(0, 7) !== activeYm) return false;
+    if (r.transfer_date.slice(0, 7) !== targetYm) return false;
     const d = Number(r.transfer_date.slice(8, 10));
     if (d < 1 || d > maxDay) return false;
     if (allowedStores && !allowedStores.has(r.from_store) && !allowedStores.has(r.to_store)) return false;

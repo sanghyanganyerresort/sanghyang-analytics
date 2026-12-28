@@ -44,15 +44,15 @@ describe("GET /api/data-sheets/vhp-sync RBAC & status", () => {
     process.env.SHEETS_PROPERTY_ID = "prop-1";
   });
 
-  it("menolak unauthenticated (401) dan akun tanpa tombol Tarik Data: fadil/gm/owner/direksi (403)", async () => {
+  it("menolak unauthenticated (401) dan akun tanpa tombol Tarik Data: fadil/gm/direksi (403)", async () => {
     mocks.currentUser.mockResolvedValueOnce(null);
     const r401 = await GET(new NextRequest("http://127.0.0.1:3001/api/data-sheets/vhp-sync"));
     expect(r401.status).toBe(401);
 
-    for (const denied of ["fadil", "gm", "owner", "direksi"]) {
+    for (const denied of ["fadil", "gm", "direksi"]) {
       mocks.currentUser.mockResolvedValueOnce({
         id: `u-${denied}`,
-        role: denied === "gm" || denied === "owner" ? "manager" : "staff",
+        role: denied === "gm" || denied === "direksi" ? "manager" : "staff",
         propertyId: "prop-1",
         username: denied,
       });

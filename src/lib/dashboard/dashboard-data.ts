@@ -6,19 +6,26 @@ import { currentUser } from "@/lib/auth/role";
 import { withPropertySupabaseCache, type AdminSupabaseClient } from "@/lib/cache/cached";
 import { CACHE_TAGS, CACHE_TTL } from "@/lib/cache/tags";
 import { getPresentationData, type PresentationQueryResult } from "@/lib/actions/weekly-meeting";
-import { getDmlMrLines, getDmlSheets, getHkItems, getHkMovements, getSyncStates, type HkItemRow, type HkMovementRow } from "@/lib/sheets/queries";
+import * as sheetsQueries from "@/lib/sheets/queries";
+import type { HkItemRow, HkMovementRow } from "@/lib/sheets/queries";
 import type { StockStore } from "@/lib/sheets/source";
 import { storeFigures, type StoreFigures } from "./store-inventory";
 import { formatRp } from "@/lib/format-currency";
 import { revenueOutletFor } from "./outlet-match";
 import { resolveJournalOutlet } from "./range-report";
-import { buildRevenueCharts, type RevenueCharts } from "./revenue-trend";
+import {
+  buildRevenueCharts,
+  mergeRevenueDayRows,
+  requiredRevenueChartWindow,
+  resolveDefaultDashboardMonth,
+  type RevenueCharts,
+} from "./revenue-trend";
 import { nettRatios, samePeriodLastMonth, type NettRatio, type NettSource } from "./revenue-nett";
 import { classifyMenus, menuBaseline, windowStart, type MenuActivity } from "./menu-activity";
 import { computeRange, type RangeMeeting } from "./range-data";
 import { INVENTORY_DEPARTMENTS } from "./inventory-departments";
 import { dataReminders, uploadCoverage, type DataReminders } from "./data-status";
-import { buildPurchaseCharts, type PurchaseCharts } from "./purchase-trend";
+import { buildPurchaseCharts, rollingPurchaseWindow, type PurchaseCharts } from "./purchase-trend";
 import { hkLedger, type HkLedger } from "./hk-ledger";
 import { mergeTargets, type OutletTarget } from "./outlet-targets";
 import { getOutletTargets } from "./outlet-targets-query";
@@ -149,22 +156,84 @@ async function attempt<T>(label: string, errors: string[], run: () => Promise<T>
 /** Stock sheets read besides HK (migration 0088). */
 const OTHER_STORES: StockStore[] = ["main", "eng", "bev"];
 
-function loadSheets(propertyId: string, errors: string[]) {
+function periodMonthsBetween(periodStart: string, periodEnd: string): string[] {
+  const start = periodStart <= periodEnd ? periodStart : periodEnd;
+  const end = periodStart <= periodEnd ? periodEnd : periodStart;
+  const out: string[] = [];
+  let [y, m] = start.slice(0, 7).split("-").map(Number);
+  const lastYm = end.slice(0, 7);
+  for (;;) {
+    const ym = `${y}-${String(m).padStart(2, "0")}`;
+    out.push(`${ym}-01`);
+    if (ym >= lastYm) return out;
+    m += 1;
+    if (m === 13) {
+      m = 1;
+      y += 1;
+    }
+  }
+}
+
+/**
+ * Selects only the existing store months needed for the active dashboard period (plus optional
+ * reminder months), falling back to the latest existing month when the active period is not opened yet.
+ * Keeps every `getHkItems` / `getHkMovements` cache entry strictly O(1) per `periodMonth`.
+ */
+export function selectDashboardStoreMonths(
+  availableMonths: readonly string[],
+  periodStart: string,
+  periodEnd: string,
+  options?: { extraMonths?: readonly string[] },
+): string[] {
+  if (availableMonths.length === 0) return [];
+  const sortedAvailable = [...availableMonths].sort();
+  const availableSet = new Set(sortedAvailable);
+  const selected = new Set<string>();
+  for (const pm of periodMonthsBetween(periodStart, periodEnd)) {
+    if (availableSet.has(pm)) selected.add(pm);
+  }
+  for (const extra of options?.extraMonths ?? []) {
+    if (availableSet.has(extra)) selected.add(extra);
+  }
+  if (selected.size === 0) {
+    const latest = sortedAvailable[sortedAvailable.length - 1];
+    if (latest) selected.add(latest);
+  }
+  return [...selected].sort();
+}
+
+function loadLightSheetsMeta(propertyId: string, errors: string[]) {
   return Promise.all([
-    attempt("Inventory HK", errors, () => getHkItems(propertyId)),
-    attempt("Pemakaian HK", errors, () => getHkMovements(propertyId)),
-    attempt("DML", errors, () => getDmlSheets(propertyId)),
-    attempt("Inventory Main Store, Engineering, Minuman", errors, () =>
+    attempt("DML", errors, () => sheetsQueries.getDmlSheets(propertyId)),
+    attempt("Status sinkron", errors, () => sheetsQueries.getSyncStates(propertyId)),
+    attempt("DML seksi MR", errors, () => sheetsQueries.getDmlMrLines(propertyId) as Promise<MrLineSummary[]>),
+    attempt("Daftar bulan Inventory HK", errors, () => sheetsQueries.getStoreMonths(propertyId, "hk")),
+    attempt("Daftar bulan Inventory Main Store, Engineering, Minuman", errors, () =>
       Promise.all(
-        OTHER_STORES.map(async (store) => {
-          const [items, movements] = await Promise.all([getHkItems(propertyId, store), getHkMovements(propertyId, store)]);
-          return { store, items, movements };
-        }),
+        OTHER_STORES.map(async (store) => [store, await sheetsQueries.getStoreMonths(propertyId, store)] as const),
       ),
     ),
-    attempt("Status sinkron", errors, () => getSyncStates(propertyId)),
-    attempt("DML seksi MR", errors, () => getDmlMrLines(propertyId) as Promise<MrLineSummary[]>),
   ]);
+}
+
+function isEmptyRevenuePresentation(raw: PresentationQueryResult): boolean {
+  return !raw.data || raw.data.range?.revenueSource === "none";
+}
+
+async function loadDefaultOrFilteredPresentation(
+  params: { mode?: string; meetingId?: string; startDate?: string; endDate?: string; month?: string },
+  noFilter: boolean,
+  thisMonth: string,
+): Promise<PresentationQueryResult> {
+  const first = await getPresentationData({
+    ...(noFilter ? { mode: "month", month: thisMonth, fallbackToLatestDataMonth: true } : params),
+    compare: false,
+  });
+  if (!noFilter || first.allMeetings.length === 0 || !isEmptyRevenuePresentation(first)) return first;
+  const activeMonth = first.month || thisMonth;
+  const fallbackMonth = resolveDefaultDashboardMonth(first.allMeetings, activeMonth, { strictBefore: activeMonth });
+  if (!fallbackMonth || fallbackMonth === activeMonth) return first;
+  return getPresentationData({ mode: "month", month: fallbackMonth, compare: false });
 }
 
 export async function getUnifiedDashboardData(params: {
@@ -176,15 +245,17 @@ export async function getUnifiedDashboardData(params: {
 }): Promise<UnifiedDashboardData> {
   const me = await currentUser();
   const errors: string[] = [];
-  // Default view: the current month from the 1st up to the last day with data.
-  const noFilter = !params.mode && !params.meetingId && !params.startDate && !params.endDate;
-  const thisMonth = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Jakarta" }).slice(0, 7);
+  // Default view: the current month from the 1st up to the last day with data, falling back to the
+  // latest month with actual revenue data when the current calendar month has no data yet (e.g. 1 Jan).
+  const noFilter = !params.mode && !params.meetingId && !params.startDate && !params.endDate && !params.month;
+  const today = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Jakarta" });
+  const thisMonth = today.slice(0, 7);
 
-  // Dashboard P&L eksekutif Direksi/Owner hanya memakai data P&L VHP dan status sinkron VHP Cloud:
+  // Dashboard P&L eksekutif Direksi hanya memakai data P&L VHP dan status sinkron VHP Cloud:
   // jangan membaca Google Sheets (HK/DML/Store) maupun memicu kueri SkeuoDashboard yang tidak dipakai.
   if (me?.propertyId && isExecutivePnlUser(me.username)) {
     const [raw, vhpCloudSync] = await Promise.all([
-      getPresentationData({ ...(noFilter ? { mode: "month", month: thisMonth } : params), compare: false }),
+      loadDefaultOrFilteredPresentation(params, noFilter, thisMonth),
       attempt("Status sinkron VHP Cloud", errors, () => getVhpCloudSyncIndicator(me.propertyId!)),
     ]);
     return {
@@ -194,7 +265,7 @@ export async function getUnifiedDashboardData(params: {
       reminders:
         raw.allMeetings.length > 0
           ? dataReminders({
-              today: new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Jakarta" }),
+              today,
               meetings: raw.allMeetings,
               notConnected: [],
               vhpCloudSync: vhpCloudSync
@@ -214,14 +285,15 @@ export async function getUnifiedDashboardData(params: {
     };
   }
 
-  // Sheets data does not depend on the chosen period: fetch it while the period is computed,
-  // instead of after it (each round-trip to the database counts).
-  const sheets = me?.propertyId ? loadSheets(me.propertyId, errors) : null;
+  // Lightweight sheets metadata (DML, sync states, and per-store month lists) does not depend on the
+  // chosen period: fetch it in parallel with the period computation, then load items/movements O(1)
+  // strictly for the months required by the active period.
+  const lightSheetsPromise = me?.propertyId ? loadLightSheetsMeta(me.propertyId, errors) : null;
   const [raw, nettSources] = await Promise.all([
-    getPresentationData({ ...(noFilter ? { mode: "month", month: thisMonth } : params), compare: false }),
+    loadDefaultOrFilteredPresentation(params, noFilter, thisMonth),
     SHOW_NETT && me?.propertyId ? attempt("Revenue bersih", errors, () => loadNettSources(me.propertyId!)) : Promise.resolve(null),
   ]);
-  if (!me?.propertyId || !raw.data || !sheets) return { query: raw, ...EMPTY };
+  if (!me?.propertyId || !raw.data || !lightSheetsPromise) return { query: raw, ...EMPTY };
 
   // Revenue is the figure of VHP's laporan revenue, as decided at the start (user 2026-11-19: nett
   // versus gross is not on the table yet). The nett conversion stays ready behind SHOW_NETT.
@@ -249,20 +321,63 @@ export async function getUnifiedDashboardData(params: {
     (max, m) => (max === null || m.period_end > max ? m.period_end : max),
     null,
   );
-  const chartYear = period_end.slice(0, 4);
-  const chartYearStart = `${chartYear}-01-01`;
-  const chartYearEnd = `${chartYear}-12-31`;
+  const purchaseWindow = rollingPurchaseWindow(period_start, period_end);
+  const purchaseSpans = uploadCoverage(raw.allMeetings).purchase.filter(
+    (sp) => sp.start <= purchaseWindow.queryTo && sp.end >= purchaseWindow.queryFrom,
+  );
+  const purchaseCoveredFrom =
+    purchaseSpans
+      .map((sp) => (sp.start < purchaseWindow.daysFrom ? purchaseWindow.daysFrom : sp.start))
+      .sort()[0] ?? null;
   const purchaseCoveredUntil =
-    uploadCoverage(raw.allMeetings)
-      .purchase.filter((sp) => sp.start <= chartYearEnd && sp.end >= chartYearStart)
-      .map((sp) => (sp.end > chartYearEnd ? chartYearEnd : sp.end))
+    purchaseSpans
+      .map((sp) => (sp.end > purchaseWindow.daysTo ? purchaseWindow.daysTo : sp.end))
       .sort()
       .pop() ?? null;
-  const [[hkItems, hkMovements, dmlSheets, otherStores, states, mrLines], monthToDate, revenueCharts, purchaseCharts, roomSegments, menuRows, savedTargets, savedBudgets, roomTypes, dbar, occupancy, revenueForecast, vhpCloudSync] = await Promise.all([
-    sheets,
+  const yesterdayDate = new Date(`${today}T00:00:00Z`);
+  yesterdayDate.setUTCDate(yesterdayDate.getUTCDate() - 1);
+  const reminderMonth = `${yesterdayDate.toISOString().slice(0, 7)}-01`;
+
+  const hkDataPromise = lightSheetsPromise.then(async ([, , , hkMonths]) => {
+    if (!hkMonths) return null;
+    const months = selectDashboardStoreMonths(hkMonths, period_start, period_end, { extraMonths: [reminderMonth] });
+    if (months.length === 0) return { items: [] as HkItemRow[], movements: [] as HkMovementRow[] };
+    const [itemBatches, movBatches] = await Promise.all([
+      attempt("Inventory HK", errors, () => Promise.all(months.map((m) => sheetsQueries.getHkItems(propertyId, "hk", m)))),
+      attempt("Pemakaian HK", errors, () => Promise.all(months.map((m) => sheetsQueries.getHkMovements(propertyId, "hk", m)))),
+    ]);
+    return {
+      items: itemBatches ? itemBatches.flat() : null,
+      movements: movBatches ? movBatches.flat() : null,
+    };
+  });
+
+  const otherStoresPromise = lightSheetsPromise.then(async ([, , , , otherMonthEntries]) => {
+    if (!otherMonthEntries) return null;
+    return attempt("Inventory Main Store, Engineering, Minuman", errors, () =>
+      Promise.all(
+        otherMonthEntries.map(async ([store, storeMonths]) => {
+          const months = selectDashboardStoreMonths(storeMonths, period_start, period_end);
+          if (months.length === 0) return { store, items: [] as HkItemRow[], movements: [] as HkMovementRow[] };
+          const [itemBatches, movBatches] = await Promise.all([
+            Promise.all(months.map((m) => sheetsQueries.getHkItems(propertyId, store, m))),
+            Promise.all(months.map((m) => sheetsQueries.getHkMovements(propertyId, store, m))),
+          ]);
+          return { store, items: itemBatches.flat(), movements: movBatches.flat() };
+        }),
+      ),
+    );
+  });
+
+  const [[dmlSheets, states, mrLines], hkData, otherStores, monthToDate, revenueCharts, purchaseCharts, roomSegments, menuRows, savedTargets, savedBudgets, roomTypes, dbar, occupancy, revenueForecast, vhpCloudSync] = await Promise.all([
+    lightSheetsPromise,
+    hkDataPromise,
+    otherStoresPromise,
     attempt("Revenue bulan berjalan", errors, () => monthToDateRevenue(propertyId, raw.allMeetings, period_end, () => 1)),
     attempt("Grafik revenue", errors, () => loadRevenueCharts(propertyId, foNames, period_start, period_end, ratio)),
-    attempt("Grafik purchase", errors, () => loadPurchaseCharts(propertyId, period_start, period_end, purchaseCoveredUntil)),
+    attempt("Grafik purchase", errors, () =>
+      loadPurchaseCharts(propertyId, period_start, period_end, purchaseCoveredUntil, purchaseCoveredFrom),
+    ),
     attempt("Revenue kamar per segmen", errors, () => loadRoomSegments(propertyId, period_start, period_end, ratio)),
     attempt("Menu tidak laku", errors, () => loadMenuActivity(propertyId, foNames, period_end)),
     attempt("Target outlet", errors, () => getOutletTargets(propertyId)),
@@ -275,7 +390,6 @@ export async function getUnifiedDashboardData(params: {
     attempt("OCC per malam", errors, async () => {
       const previousRange = samePeriodLastMonth(period_start, period_end);
       // The last 10 weeks, whatever the period on screen, for the estimate of the coming nights.
-      const today = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Jakarta" });
       const tenWeeks = new Date(Date.parse(`${today}T00:00:00Z`) - 70 * 86_400_000).toISOString().slice(0, 10);
       const [nights, previous, recent] = await Promise.all([
         getNights(propertyId, period_start, period_end),
@@ -289,18 +403,23 @@ export async function getUnifiedDashboardData(params: {
       : Promise.resolve(null),
     attempt("Status sinkron VHP Cloud", errors, () => getVhpCloudSyncIndicator(propertyId)),
   ]);
+  const hkItems = hkData?.items ?? null;
+  const hkMovements = hkData?.movements ?? null;
   const previousRevenue = revenueCharts ? previousRevenueFrom(revenueCharts, period_start, period_end) : null;
   const menuActivity = menuRows ? { ...classifyMenus(menuRows.rows, menuRows.lastDay, menuRows.rules), lastDay: menuRows.lastDay } : null;
 
   const items = hkItems ?? [];
+  const activePeriodMonths = new Set(periodMonthsBetween(period_start, period_end));
+  const periodItems = items.filter((i) => activePeriodMonths.has(i.period_month));
+  const usageItems = periodItems.length > 0 ? periodItems : items;
   const inPeriod = (hkMovements ?? []).filter((m) => m.movement_date >= period_start && m.movement_date <= period_end);
-  const usage = calculateHkLocationUsage(items, inPeriod);
+  const usage = calculateHkLocationUsage(usageItems, inPeriod);
   const ledger = items.length > 0 ? hkLedger(items, hkMovements ?? [], period_start, period_end) : null;
   const sheetsUsed = dmlSheetsInPeriod(dmlSheets ?? [], period_start, period_end);
   const { purchases, total } = calculateDmlPurchases(sheetsUsed, mrLines ?? []);
   const hkState = states?.find((s) => s.source === "hk");
 
-  const hkCodes = new Set(items.map((i) => i.item_code));
+  const hkCodes = new Set(usageItems.map((i) => i.item_code));
   const stores: Partial<Record<StockStore, StoreFigures | null>> = Object.fromEntries(
     (otherStores ?? []).map((s: { store: StockStore; items: HkItemRow[]; movements: HkMovementRow[] }) => [
       s.store,
@@ -349,7 +468,7 @@ export async function getUnifiedDashboardData(params: {
     purchaseCharts,
     inventory,
     reminders: dataReminders({
-      today: new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Jakarta" }),
+      today,
       meetings: raw.allMeetings,
       notConnected: inventory.notConnected.map((n) => n.replace(/^Inventory /, "")),
       hkThrough: (hkMovements ?? []).reduce<string | null>((max, m) => (max === null || m.movement_date > max ? m.movement_date : max), null),
@@ -514,8 +633,8 @@ async function allPurchaseLines(
 }
 
 /**
- * Purchase charts for the selected year (monthly/daily trend by VHP division) and period-scoped
- * suppliers per division. Aggregated inside the cache query to keep Next.js Data Cache entries compact.
+ * Purchase charts for a rolling 12-month window ending at periodEnd (monthly/daily trend by VHP division)
+ * and period-scoped suppliers per division. Aggregated inside the cache query to keep Next.js Data Cache entries compact.
  */
 export const loadPurchaseCharts = cache(
   async (
@@ -523,19 +642,16 @@ export const loadPurchaseCharts = cache(
     periodStart: string,
     periodEnd: string,
     coveredUntil?: string | null,
+    coveredFrom?: string | null,
   ): Promise<PurchaseCharts> =>
     withPropertySupabaseCache({
       propertyId,
-      keyParts: ["purchase-charts", periodStart, periodEnd, coveredUntil ?? ""],
+      keyParts: ["purchase-charts-v2", periodStart, periodEnd, coveredFrom ?? "", coveredUntil ?? ""],
       tags: [CACHE_TAGS.vhpSales(propertyId), CACHE_TAGS.vhpMeetings(propertyId), CACHE_TAGS.vhpDashboard(propertyId)],
       revalidate: CACHE_TTL.vhp,
       query: async (supabase) => {
-        const year = periodEnd.slice(0, 4);
-        const yearStart = `${year}-01-01`;
-        const yearEnd = `${year}-12-31`;
-        const fromDate = periodStart < yearStart ? periodStart : yearStart;
-        const toDate = periodEnd > yearEnd ? periodEnd : yearEnd;
-        const rows = await allPurchaseLines(supabase, propertyId, fromDate, toDate);
+        const win = rollingPurchaseWindow(periodStart, periodEnd);
+        const rows = await allPurchaseLines(supabase, propertyId, win.queryFrom, win.queryTo);
         return buildPurchaseCharts({
           lines: rows.map((r) => ({
             receive_date: r.receive_date,
@@ -543,9 +659,13 @@ export const loadPurchaseCharts = cache(
             supplier_name: r.supplier_name,
             amount: Number(r.amount ?? 0),
           })),
-          year,
+          monthsFrom: win.monthsFrom,
+          monthsTo: win.monthsTo,
+          daysFrom: win.daysFrom,
+          daysTo: win.daysTo,
           periodStart,
           periodEnd,
+          coveredFrom,
           coveredUntil,
         });
       },
@@ -572,22 +692,28 @@ const getRevenueCategories = cache(async (propertyId: string, periodStart: strin
 
 /**
  * Data for the revenue charts from the database roll-ups (migration 0067): revenue per month since
- * the first upload, per day from 1 January of the selected year, and categories of the selected period.
+ * the first upload, per day across every year needed for MoM comparison, `-7 hari` weekday coloring,
+ * cross-year custom ranges, and complete cross-year weeks, plus categories of the selected period.
  * Journal department names (cut to 12 characters) get their F/O name, then the dashboard merge.
  */
 async function loadRevenueCharts(propertyId: string, foNames: string[], periodStart: string, periodEnd: string, ratio: NettRatio): Promise<RevenueCharts> {
-  const year = periodEnd.slice(0, 4);
-  const [months, days, categories] = await Promise.all([
+  const { minDate, maxDate, years } = requiredRevenueChartWindow(periodStart, periodEnd);
+  const [months, dayBatches, categories] = await Promise.all([
     getRevenueMonths(propertyId),
-    getRevenueDays(propertyId, year),
+    Promise.all(years.map((y) => getRevenueDays(propertyId, y))),
     getRevenueCategories(propertyId, periodStart, periodEnd),
   ]);
+  const days = mergeRevenueDayRows(dayBatches, minDate, maxDate);
   const num = (v: unknown) => Number(v ?? 0);
   const dept = (raw: string) => resolveJournalOutlet(raw, foNames);
   // Nett per VHP department and month (exact where a Turnover of that month is uploaded).
   const monthNett = (raw: string, month: string, v: unknown) => num(v) * ratio(dept(raw), `${month}-01`, `${month}-28`);
+  // Selaras dengan purchaseCharts: jangan tampilkan bulan di luar jendela akhir filter (maxDate) yang tidak memiliki lastDay-nya.
+  const maxMonth = maxDate.slice(0, 7);
   return buildRevenueCharts({
-    months: months.map((r) => ({ month: r.month, outlet_name: r.outlet_name, revenue: monthNett(r.outlet_name, r.month, r.revenue) })),
+    months: months
+      .filter((r) => r.month <= maxMonth)
+      .map((r) => ({ month: r.month, outlet_name: r.outlet_name, revenue: monthNett(r.outlet_name, r.month, r.revenue) })),
     days: days.map((r) => ({ sale_date: r.sale_date, outlet_name: r.outlet_name, revenue: monthNett(r.outlet_name, r.sale_date.slice(0, 7), r.revenue) })),
     categories: categories.map((r) => ({
       outlet_name: r.outlet_name,
@@ -626,15 +752,18 @@ const loadNettSources = cache(async (propertyId: string): Promise<NettSource[]> 
 );
 
 /** Revenue per (merged) outlet on the same dates last month (samePeriodLastMonth), from the daily roll-up. */
-function previousRevenueFrom(charts: RevenueCharts, start: string, end: string) {
+export function previousRevenueFrom(charts: RevenueCharts, start: string, end: string) {
   const prev = samePeriodLastMonth(start, end);
   const first = charts.days[0]?.date;
   if (!first || prev.start < first) return null;
   const outlets: Record<string, number> = {};
+  let matchedDays = 0;
   for (const d of charts.days) {
     if (d.date < prev.start || d.date > prev.end) continue;
+    matchedDays += 1;
     for (const [o, v] of Object.entries(d.outlets)) outlets[o] = (outlets[o] ?? 0) + v;
   }
+  if (matchedDays === 0) return null;
   return { ...prev, outlets };
 }
 

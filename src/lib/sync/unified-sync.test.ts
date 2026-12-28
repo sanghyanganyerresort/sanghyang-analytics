@@ -138,7 +138,7 @@ describe("RBAC & Proxy untuk sinkronisasi terpadu (/api/sync/all)", () => {
 
     // Guard Forecast tetap khusus farras
     expect(canViewForecast("farras")).toBe(true);
-    for (const nonForecast of ["demon", "awi", "trian", "hera", "fadil", "gm", "owner", "direksi", "gita"]) {
+    for (const nonForecast of ["demon", "awi", "trian", "hera", "fadil", "gm", "direksi", "gita"]) {
       expect(canViewForecast(nonForecast), `forecast ${nonForecast}`).toBe(false);
     }
 
@@ -147,8 +147,8 @@ describe("RBAC & Proxy untuk sinkronisasi terpadu (/api/sync/all)", () => {
       "gm",
       "GM",
       "gm@sanghyang-analytics.local",
-      "owner",
       "direksi",
+      "direksi@sanghyang-analytics.local",
       "farras@gmail.com",
       "gm@gmail.com",
       "11111111-1111-4111-8111-111111111111",
@@ -160,12 +160,11 @@ describe("RBAC & Proxy untuk sinkronisasi terpadu (/api/sync/all)", () => {
       expect(canTriggerUnifiedSync(denied), String(denied)).toBe(false);
     }
 
-    expect(isPathAllowedForUser("owner", UNIFIED_SYNC_API_PREFIX)).toBe(false);
     expect(isPathAllowedForUser("direksi", UNIFIED_SYNC_API_PREFIX)).toBe(false);
     expect(isPathAllowedForUser("devita", `${UNIFIED_SYNC_API_PREFIX}x`)).toBe(false);
   });
 
-  it("proxy mengizinkan same-origin GET/POST /api/sync/all untuk fadil/gita/devita/farras, menolak gm POST (403 read-only), owner/direksi (403), dan CSRF cross-origin (403)", async () => {
+  it("proxy mengizinkan same-origin GET/POST /api/sync/all untuk fadil/gita/devita/farras, menolak gm POST (403 read-only), direksi (403), dan CSRF cross-origin (403)", async () => {
     const sameOriginHeaders = {
       host: "localhost:3001",
       origin: "http://localhost:3001",
@@ -192,8 +191,8 @@ describe("RBAC & Proxy untuk sinkronisasi terpadu (/api/sync/all)", () => {
     );
     expect(gmPost.status).toBe(403);
 
-    // Owner & Direksi ditolak total pada GET & POST
-    for (const dir of ["owner", "direksi"]) {
+    // Direksi ditolak total pada GET & POST
+    for (const dir of ["direksi"]) {
       proxyClaims.claims = { sub: `u-${dir}`, email: `${dir}@sanghyang-analytics.local` };
       expect((await proxy(new NextRequest("http://localhost:3001/api/sync/all"))).status, `${dir} GET`).toBe(403);
       expect(

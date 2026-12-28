@@ -319,8 +319,8 @@ describe("/api/ingest/vhp-cloud route security, OCC, validation, and cache inval
     expect(body.version).toBe(3);
   });
 
-  it("GET menolak sesi akun terbatas Data Sheets (devita) dan Direksi (owner/direksi) dengan HTTP 403 + Cache-Control: no-store", async () => {
-    for (const denied of ["devita", "owner", "direksi"]) {
+  it("GET menolak sesi akun terbatas Data Sheets (devita) dan Direksi (direksi) dengan HTTP 403 + Cache-Control: no-store", async () => {
+    for (const denied of ["devita", "direksi"]) {
       mocks.getVhpCloudSyncOverview.mockClear();
       mocks.currentUser.mockResolvedValue({
         id: `u-${denied}`,

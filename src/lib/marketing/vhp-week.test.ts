@@ -63,12 +63,19 @@ describe("summarizeVhpWeek", () => {
 });
 
 describe("averageWeek", () => {
-  it("divides totals since January by the number of weeks of data", () => {
+  it("divides totals since January by the number of weeks of data and reports sinceYear", () => {
     // 1 Jan – 14 Jan = 14 days = 2 weeks
     const avg = averageWeek({ ...week({ period: { since: "2026-01-01", until: "2026-01-14" } }), lastDataDay: "2026-01-14" });
+    expect(avg.sinceYear).toBe("2026");
     expect(avg.weeks).toBe(2);
     expect(avg.fit.revenue).toBe(5_000_000);
     expect(avg.walkIn.roomNights).toBe(15);
+
+    const avg2027 = averageWeek({
+      ...week({ period: { since: "2027-01-01", until: "2028-01-07" } }),
+      lastDataDay: "2028-01-07",
+    });
+    expect(avg2027.sinceYear).toBe("2027");
   });
 });
 
@@ -130,10 +137,20 @@ describe("vhpSection (owner, 24 Nov: room revenue only, per WALK IN / OTA / FIT)
     expect(limits.join(" ")).toContain("belum lengkap");
   });
 
-  it("lists every segment with its share of room revenue", () => {
-    const { detail, limits } = vhpSection(week(), week(), avg, ads);
+  it("lists every segment with its share of room revenue and shows baseline year in weekly average labels", () => {
+    const { group, detail, limits } = vhpSection(week(), week(), avg, ads);
     expect(detail.rows.map((r) => r[0])).toEqual(["FIT-TA", "WALK IN", "FIT", "FIT-CORP", "Total kamar (semua tamu digabung)"]);
     expect(detail.rows[1][2]).toBe("26,7%"); // 20 of 75 jt
     expect(limits.join(" ")).toContain("Rp1.500.000");
+    expect(detail.head.at(-1)).toBe("Rata-rata per minggu sejak Jan 2026");
+    expect(group.rows.find((r) => r.metric === "FIT")?.note).toContain("Rata-rata per minggu sejak Jan 2026:");
+
+    const avg2027 = averageWeek({
+      ...week({ period: { since: "2027-01-01", until: "2028-01-14" } }),
+      lastDataDay: "2028-01-14",
+    });
+    const sec2028 = vhpSection(week(), week(), avg2027, ads);
+    expect(sec2028.detail.head.at(-1)).toBe("Rata-rata per minggu sejak Jan 2027");
+    expect(sec2028.group.rows.find((r) => r.metric === "WALK IN")?.note).toContain("Rata-rata per minggu sejak Jan 2027:");
   });
 });

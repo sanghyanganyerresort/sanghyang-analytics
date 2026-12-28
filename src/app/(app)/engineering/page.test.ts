@@ -140,11 +140,11 @@ describe("Engineering: redirect /engineering ke tab Daily Inventory, visibilitas
     runtime.stockCalls = 0;
   });
 
-  it("mengalihkan /engineering ke /data-sheets?tab=eng&view=jobs untuk akun operasional, dan ke / untuk Direksi (owner/direksi)", async () => {
+  it("mengalihkan /engineering ke /data-sheets?tab=eng&view=jobs untuk akun operasional, dan ke / untuk Direksi (direksi)", async () => {
     await expect(EngineeringPage()).rejects.toThrow("NEXT_REDIRECT:/data-sheets?tab=eng&view=jobs");
     expect(runtime.redirects).toEqual(["/data-sheets?tab=eng&view=jobs"]);
 
-    for (const username of ["owner", "direksi"]) {
+    for (const username of ["direksi"]) {
       runtime.redirects = [];
       runtime.user = { id: `u-${username}`, role: "admin", propertyId: "prop-1", propertyName: "Sanghyang", username };
       await expect(EngineeringPage(), username).rejects.toThrow("NEXT_REDIRECT:/");
@@ -454,7 +454,7 @@ describe("Engineering: redirect /engineering ke tab Daily Inventory, visibilitas
     runtime.access = { schemaReady: true, isAdmin: false, canCreateWo: false, canEngineer: false, canView: false };
     await expect(MyWorkOrdersPage({ searchParams: Promise.resolve({}) }), "fadil").rejects.toThrow("NEXT_NOT_FOUND");
 
-    for (const username of ["owner", "direksi"]) {
+    for (const username of ["direksi"]) {
       runtime.redirects = [];
       runtime.user = { id: `u-${username}`, role: "admin", propertyId: "prop-1", propertyName: "Sanghyang", username };
       runtime.access = { schemaReady: true, isAdmin: false, canCreateWo: false, canEngineer: false, canView: false };
@@ -1302,7 +1302,7 @@ describe("Engineering: tindakan MR, pesan berhasil, tanda selesai, dan tombol ya
     await expect(MaterialRequestsPage({ searchParams: Promise.resolve({}) })).rejects.toThrow("NEXT_NOT_FOUND");
 
     runtime.redirects = [];
-    runtime.user = { id: "u-owner", role: "admin", propertyId: "prop-1", propertyName: "Sanghyang", username: "owner" };
+    runtime.user = { id: "u-direksi", role: "admin", propertyId: "prop-1", propertyName: "Sanghyang", username: "direksi" };
     await expect(MaterialRequestsPage({ searchParams: Promise.resolve({}) })).rejects.toThrow("NEXT_REDIRECT:/");
 
     runtime.mrResult = {
@@ -1434,19 +1434,30 @@ describe("Engineering: tindakan MR, pesan berhasil, tanda selesai, dan tombol ya
     expect(mrListHtml).not.toContain('value="AUDITOR"');
     expect(mrListHtml).not.toContain(">Auditor<");
 
+    // Akun pensiun (kukuh, owner) kini ditolak fail-closed pada Buat MR maupun Riwayat MR
+    for (const retiredUser of ["kukuh", "owner"]) {
+      runtime.mrArgs = [];
+      runtime.redirects = [];
+      runtime.user = { id: `u-${retiredUser}`, role: "staff", propertyId: "prop-1", propertyName: "Sanghyang", username: retiredUser };
+      runtime.access = { schemaReady: true, isAdmin: false, canCreateWo: true, canEngineer: false, canView: false };
+      await expect(NewMaterialRequestPage()).rejects.toThrow("NEXT_REDIRECT:/");
+      await expect(MaterialRequestsPage({ searchParams: Promise.resolve({}) })).rejects.toThrow("NEXT_NOT_FOUND");
+    }
+
+    // Staf baru di luar peta departemen tetap mendapat defaultDepartment kosong tanpa tombol ACC/Barang datang
     runtime.mrArgs = [];
-    runtime.user = { id: "u-kukuh", role: "staff", propertyId: "prop-1", propertyName: "Sanghyang", username: "kukuh" };
+    runtime.user = { id: "u-staf-baru", role: "staff", propertyId: "prop-1", propertyName: "Sanghyang", username: "staf_baru" };
     runtime.access = { schemaReady: true, isAdmin: false, canCreateWo: true, canEngineer: false, canView: false };
-    const kukuhWoTree = await NewEngineeringDocPage({ searchParams: Promise.resolve({}) });
-    const [kukuhWoForm] = findElements(kukuhWoTree, (el) => el.type === WoForm);
-    expect(kukuhWoForm?.props).toMatchObject({ defaultDepartment: "" });
-    const kukuhMrTree = await NewMaterialRequestPage();
-    const [kukuhMrForm] = findElements(kukuhMrTree, (el) => el.type === DeptMrForm);
-    expect(kukuhMrForm?.props).toMatchObject({ defaultDepartment: "" });
-    const kukuhMrListHtml = renderHtml(await MaterialRequestsPage({ searchParams: Promise.resolve({}) }));
-    expect(runtime.mrArgs).toEqual([["prop-1", "kukuh", false]]);
-    expect(kukuhMrListHtml).not.toContain("Tandai Sudah di-ACC");
-    expect(kukuhMrListHtml).not.toContain("Tandai Barang Datang");
+    const stafWoTree = await NewEngineeringDocPage({ searchParams: Promise.resolve({}) });
+    const [stafWoForm] = findElements(stafWoTree, (el) => el.type === WoForm);
+    expect(stafWoForm?.props).toMatchObject({ defaultDepartment: "" });
+    const stafMrTree = await NewMaterialRequestPage();
+    const [stafMrForm] = findElements(stafMrTree, (el) => el.type === DeptMrForm);
+    expect(stafMrForm?.props).toMatchObject({ defaultDepartment: "" });
+    const stafMrListHtml = renderHtml(await MaterialRequestsPage({ searchParams: Promise.resolve({}) }));
+    expect(runtime.mrArgs).toEqual([["prop-1", "staf_baru", false]]);
+    expect(stafMrListHtml).not.toContain("Tandai Sudah di-ACC");
+    expect(stafMrListHtml).not.toContain("Tandai Barang Datang");
 
     // Staf departemen (meli) melihat status MR sendiri tetapi tidak mendapat tombol ACC / Barang datang
     runtime.user = { id: "u-meli", role: "staff", propertyId: "prop-1", propertyName: "Sanghyang", username: "meli" };

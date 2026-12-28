@@ -1205,6 +1205,59 @@ function formatWeekLabel(startIso: string, endIso: string): string {
   return `${d1} ${m1}-${d2} ${m2}`;
 }
 
+export interface ScheduleHorizonRange {
+  startYear: number;
+  endYear: number;
+  years: number[];
+  startIso: string;
+  endIso: string;
+}
+
+const ISO_YEAR_RE = /^(\d{4})-\d{2}-\d{2}$/;
+
+/**
+ * Menghitung rentang tahun horizon linimasa Gantt Chart secara dinamis terhadap `todayIso` dan data item:
+ * - `startYear = Math.min(currentYear, earliestItemYear ?? currentYear)` agar histori tahun lampau tetap
+ *   tampil saat tombol "Promo/Event yang telah berlalu" dibuka, sementara default tahun aktif mulai `currentYear`.
+ * - `endYear = Math.max(currentYear + 10, latestItemYear ?? currentYear + 10)` agar horizon selalu 10+ tahun
+ *   tanpa batas keras 2026..2036.
+ */
+export function computeScheduleHorizonYears(
+  todayIso: string,
+  items?: ReadonlyArray<Pick<MarketingScheduleItem, "startDate" | "endDate">>,
+): ScheduleHorizonRange {
+  const parsedToday = ISO_YEAR_RE.exec(todayIso);
+  const currentYear = parsedToday ? Number(parsedToday[1]) : new Date().getUTCFullYear();
+
+  let earliestItemYear: number | null = null;
+  let latestItemYear: number | null = null;
+
+  if (items) {
+    for (const item of items) {
+      for (const raw of [item.startDate, item.endDate]) {
+        const m = ISO_YEAR_RE.exec(raw);
+        if (!m) continue;
+        const y = Number(m[1]);
+        if (y < 2000 || y > 2150) continue;
+        if (earliestItemYear === null || y < earliestItemYear) earliestItemYear = y;
+        if (latestItemYear === null || y > latestItemYear) latestItemYear = y;
+      }
+    }
+  }
+
+  const startYear = Math.min(currentYear, earliestItemYear ?? currentYear);
+  const endYear = Math.max(currentYear + 10, latestItemYear ?? currentYear + 10);
+  const years = Array.from({ length: endYear - startYear + 1 }, (_, idx) => startYear + idx);
+
+  return {
+    startYear,
+    endYear,
+    years,
+    startIso: `${startYear}-01-01`,
+    endIso: `${endYear}-12-31`,
+  };
+}
+
 /**
  * State buka/lipat kolom bawaan saat halaman pertama dibuka:
  * - Membuka tahun berjalan & tahun berikutnya (`todayYear`, `todayYear + 1`), sisanya ringkas per tahun.
@@ -1213,16 +1266,19 @@ function formatWeekLabel(startIso: string, endIso: string): string {
  */
 export function createDefaultColumnExpansion(
   todayIso: string,
-  startYear = 2026,
-  endYear = 2036,
+  startYear?: number,
+  endYear?: number,
 ): ColumnExpansionState {
-  const safeStart = Math.min(startYear, endYear);
-  const safeEnd = Math.max(startYear, endYear);
+  const rawTodayYear = Number(todayIso.slice(0, 4));
+  const fallbackYear = Number.isFinite(rawTodayYear) && rawTodayYear >= 2000 ? rawTodayYear : new Date().getUTCFullYear();
+  const resolvedStart = startYear ?? fallbackYear;
+  const resolvedEnd = endYear ?? resolvedStart + 10;
+  const safeStart = Math.min(resolvedStart, resolvedEnd);
+  const safeEnd = Math.max(resolvedStart, resolvedEnd);
   const rangeStart = `${safeStart}-01-01`;
   const rangeEnd = `${safeEnd}-12-31`;
 
-  const rawTodayYear = Number(todayIso.slice(0, 4));
-  const clampedTodayYear = Math.min(safeEnd, Math.max(safeStart, Number.isFinite(rawTodayYear) ? rawTodayYear : safeStart));
+  const clampedTodayYear = Math.min(safeEnd, Math.max(safeStart, fallbackYear));
   const anchorIso = todayIso < rangeStart ? rangeStart : todayIso > rangeEnd ? rangeEnd : todayIso;
 
   const expandedYears = new Set<number>([clampedTodayYear]);
@@ -1278,11 +1334,13 @@ export function collapseAllYears(): ColumnExpansionState {
 
 export function expandQuarterWeeks(
   year: number,
-  startYear = 2026,
-  endYear = 2036,
+  startYear?: number,
+  endYear?: number,
 ): ColumnExpansionState {
-  const safeStart = Math.min(startYear, endYear);
-  const safeEnd = Math.max(startYear, endYear);
+  const resolvedStart = startYear ?? year;
+  const resolvedEnd = endYear ?? resolvedStart + 10;
+  const safeStart = Math.min(resolvedStart, resolvedEnd);
+  const safeEnd = Math.max(resolvedStart, resolvedEnd);
   const targetYear = Math.min(safeEnd, Math.max(safeStart, year));
   return {
     expandedYears: new Set<number>([targetYear]),
@@ -1303,12 +1361,14 @@ export function expandQuarterWeeks(
 export function expandDateIntoView(
   iso: string,
   expansion: ColumnExpansionState,
-  startYear = 2026,
-  endYear = 2036,
+  startYear?: number,
+  endYear?: number,
 ): ColumnExpansionState {
-  const safeStart = Math.min(startYear, endYear);
-  const safeEnd = Math.max(startYear, endYear);
   const year = Number(iso.slice(0, 4));
+  const resolvedStart = startYear ?? (Number.isFinite(year) && year >= 2000 ? year : new Date().getUTCFullYear());
+  const resolvedEnd = endYear ?? resolvedStart + 10;
+  const safeStart = Math.min(resolvedStart, resolvedEnd);
+  const safeEnd = Math.max(resolvedStart, resolvedEnd);
   if (!Number.isFinite(year) || year < safeStart || year > safeEnd) {
     return expansion;
   }

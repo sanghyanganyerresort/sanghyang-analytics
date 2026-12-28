@@ -4,7 +4,7 @@
  * dari tabel privat `public.user_password_escrow` memakai AES-256-GCM dan AAD `user_id`.
  *
  * Contoh pemakaian:
- *   node scripts/ops/decrypt-user-password.mjs --username owner
+ *   node scripts/ops/decrypt-user-password.mjs --username direksi
  *   node scripts/ops/decrypt-user-password.mjs --username devita --env .env.development.local
  */
 import { createDecipheriv } from "node:crypto";
@@ -25,22 +25,15 @@ const EMAIL_TO_USERNAME_MAP = {
   "demon@gmail.com": "demon",
 };
 
-const USERNAME_ALIAS_MAP = {
-  direksi: "owner",
-};
-
 export function normalizeEscrowLookupUsername(rawInput) {
   const cleaned = String(rawInput ?? "").trim().toLowerCase();
   if (!cleaned) return "";
   if (Object.hasOwn(EMAIL_TO_USERNAME_MAP, cleaned)) {
     return EMAIL_TO_USERNAME_MAP[cleaned];
   }
-  const stripped = cleaned.endsWith(`@${FALLBACK_DOMAIN}`)
+  return cleaned.endsWith(`@${FALLBACK_DOMAIN}`)
     ? cleaned.slice(0, -(FALLBACK_DOMAIN.length + 1))
     : cleaned;
-  return Object.hasOwn(USERNAME_ALIAS_MAP, stripped)
-    ? USERNAME_ALIAS_MAP[stripped]
-    : stripped;
 }
 
 export function parseEnvFile(content) {

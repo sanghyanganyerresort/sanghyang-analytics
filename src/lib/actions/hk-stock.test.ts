@@ -629,8 +629,8 @@ describe("hk-stock server actions", () => {
     });
     expect(sameStore.ok).toBe(false);
 
-    // Akun read-only (gm & owner) diblokir total
-    for (const ro of ["gm", "owner"]) {
+    // Akun read-only (gm & direksi) diblokir total
+    for (const ro of ["gm", "direksi"]) {
       mocks.currentUser.mockResolvedValue({ id: `u-${ro}`, role: "staff", propertyId: "prop-1", username: ro });
       const blocked = await createWebStockTransfer({
         fromStore: "hk",
@@ -645,7 +645,7 @@ describe("hk-stock server actions", () => {
   });
 
   it("updateOrCancelWebStockTransfer hanya untuk editor ber-OCC & alasan wajib; reconcileManualInWithVhp menegakkan RBAC & read-only", async () => {
-    for (const nonEditor of ["devita", "staf_baru", "fadil", "gm", "owner"]) {
+    for (const nonEditor of ["devita", "staf_baru", "fadil", "gm", "direksi"]) {
       mocks.currentUser.mockResolvedValue({ id: `u-${nonEditor}`, role: "staff", propertyId: "prop-1", username: nonEditor });
       const blocked = await updateOrCancelWebStockTransfer({
         transferId: "tr-1",
@@ -683,7 +683,7 @@ describe("hk-stock server actions", () => {
     });
 
     // Akun read-only ditolak rekonsiliasi
-    mocks.currentUser.mockResolvedValue({ id: "u-owner", role: "staff", propertyId: "prop-1", username: "owner" });
+    mocks.currentUser.mockResolvedValue({ id: "u-direksi", role: "staff", propertyId: "prop-1", username: "direksi" });
     const recBlocked = await reconcileManualInWithVhp({
       store: "sg_food",
       manualMovementId: "man-1",

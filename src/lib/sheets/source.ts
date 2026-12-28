@@ -33,7 +33,8 @@ export function isOutletStore(value: string): value is OutletStore {
 /**
  * Main Store goes before Engineering: the Engineering sheet has no VHP price tab of its own and
  * borrows the Main Store one (study 26 Nov 2026). Several outlet stores live in one workbook; `tab`
- * names the tab the owner pointed at (3 Dec 2026), matched without regard to case or spacing.
+ * is the exact historical workbook tab key matched without regard to case or spacing (kept for archive
+ * workbook compatibility; stock sheet pull itself is disabled since 8 Dec 2026).
  */
 export const SHEET_SOURCES: { source: SheetSource; label: string; env: string; tab?: string }[] = [
   { source: "hk", label: "Inventory HK", env: "GOOGLE_SHEET_HK_ID" },

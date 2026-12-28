@@ -51,8 +51,8 @@ describe("signIn Server Action mengarahkan setiap akun ke defaultHomePath yang b
     ]);
   });
 
-  it("tetap mengarahkan owner/direksi, developer, all_in, dan marketing ke / serta akun departemen ke /data-sheets", async () => {
-    for (const username of ["owner", "direksi", "farras", "demon", "awi", "trian", "fadil"]) {
+  it("tetap mengarahkan direksi, developer, all_in, dan marketing ke / serta akun departemen ke /data-sheets", async () => {
+    for (const username of ["direksi", "farras", "demon", "awi", "trian", "fadil"]) {
       const res = await signIn(undefined, formWith(username, "rahasia-uji"));
       expect(res, username).toEqual({ ok: true, redirectTo: "/" });
     }

@@ -266,7 +266,7 @@ describe("buildUnifiedMarketingTabs: 9 tab Marketing terpadu ala Pluang", () => 
       restrictedMarketingFallbackHref({ bagian: "strategy", outlet: "resort" }, allowRestrictedTabs),
     ).toBeNull();
 
-    for (const direksiUser of ["owner", "direksi"]) {
+    for (const direksiUser of ["direksi"]) {
       expect(isReadOnlyUser(direksiUser), direksiUser).toBe(true);
       expect(canAccessRestrictedMarketing(direksiUser), direksiUser).toBe(false);
     }

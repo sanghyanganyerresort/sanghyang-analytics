@@ -4,7 +4,11 @@ import { db } from "@/lib/db";
 import { todayISO } from "@/lib/format-date";
 import { classifyCampaignCategory } from "./campaign-category";
 import { listScheduleItemsAndSourceRefs, type ScheduleDbClient } from "./repository";
-import { collectTrackedSocialPromos, type CollectTrackedSocialPromosResult } from "./social-sync";
+import {
+  collectTrackedSocialPromos,
+  projectExpiredSocialSyncItems,
+  type CollectTrackedSocialPromosResult,
+} from "./social-sync";
 import type {
   MarketingScheduleItem,
   MarketingSchedulePayload,
@@ -30,13 +34,19 @@ export interface LoadMarketingScheduleParams {
  */
 export async function loadMarketingSchedulePayload(
   params: LoadMarketingScheduleParams,
-  deps?: { client?: ScheduleDbClient },
+  deps?: {
+    client?: ScheduleDbClient;
+    todayIso?: string;
+    listItemsAndRefs?: typeof listScheduleItemsAndSourceRefs;
+  },
 ): Promise<MarketingSchedulePayload> {
   const client = deps?.client ?? db;
   const includeLiveMeta = params.includeLiveMeta ?? true;
+  const todayWib = deps?.todayIso?.trim() || todayISO();
+  const listItems = deps?.listItemsAndRefs ?? listScheduleItemsAndSourceRefs;
 
   const [{ items: persistedItems, knownSourceRefs }, collected] = await Promise.all([
-    listScheduleItemsAndSourceRefs(params.propertyId, client),
+    listItems(params.propertyId, client),
     params.preloadedCollected
       ? Promise.resolve(params.preloadedCollected)
       : collectTrackedSocialPromos(params.propertyId, { client, includeLiveMeta }),
@@ -118,13 +128,15 @@ export async function loadMarketingSchedulePayload(
     checkedAt: collected.checkedAt,
   };
 
+  const items = projectExpiredSocialSyncItems([...uniquePersistedItems, ...virtualItems], todayWib);
+
   return {
-    items: [...uniquePersistedItems, ...virtualItems],
+    items,
     socialMeta,
     canEdit: params.canEdit,
     defaultOutletKey: params.defaultOutletKey,
     currentUsername: params.username,
     currentDisplayName: params.displayName,
-    todayIso: todayISO(),
+    todayIso: todayWib,
   };
 }

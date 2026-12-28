@@ -13,7 +13,7 @@ import { type ReportQuery, reportPeriods, reportPicker } from "@/lib/marketing/a
 import { lastVhpDay } from "@/lib/marketing/vhp-load";
 import { hotelPeriods } from "@/lib/marketing/vhp-week";
 import type { Period } from "@/lib/marketing/weekly-report";
-import { outletTotals, renderResort, resolveSidePurchaseCoverage, resortReport, type ResortSide } from "./resort-report";
+import { effectiveResortQuery, outletTotals, renderResort, resolveSidePurchaseCoverage, resortReport, type ResortSide } from "./resort-report";
 
 async function paged<T>(page: (from: number, to: number) => PromiseLike<{ data: unknown; error: { message: string } | null }>): Promise<T[]> {
   const out: T[] = [];
@@ -140,14 +140,15 @@ async function side(propertyId: string, p: Period, names: string[], purchaseCove
 export async function resortReportPage(q: ReportQuery): Promise<string> {
   const me = await currentUser();
   if (!me?.propertyId) throw new Error("Silakan login.");
-  const periods = reportPeriods({ ...q, mode: q.mode || "bulan" });
-  const title = periods.title.replace("Perbandingan iklan Google", "Laporan Resort");
   const [last, names, purchaseCoverage] = await Promise.all([
     lastVhpDay(me.propertyId),
     getKnownOutletNames(me.propertyId),
     // ZERO-FALLBACK: bila cakupan pembelian gagal dibaca, kembalikan null agar total pembelian tidak tampil tanpa verifikasi cakupan.
     getResortPurchaseCoverage(me.propertyId).catch(() => null),
   ]);
+  const effectiveQ = effectiveResortQuery(q, last);
+  const periods = reportPeriods(effectiveQ);
+  const title = periods.title.replace("Perbandingan iklan Google", "Laporan Resort");
   const h = hotelPeriods(periods.current, periods.previous, last);
   const [curr, prev] = await Promise.all([
     side(me.propertyId, h.curr, names, purchaseCoverage),
@@ -155,6 +156,6 @@ export async function resortReportPage(q: ReportQuery): Promise<string> {
   ]);
   const report = resortReport({ periods: { ...periods, title, current: h.curr, previous: h.prev }, curr, prev, lastDataDay: last, cut: h.cut });
   // The refresh button reads Google again; this report has no Google data.
-  const picker = reportPicker(q.mode ? q : { ...q, mode: "bulan" }, periods).replace(/<button type="submit" name="refresh"[^>]*>[^<]*<\/button>/, "");
+  const picker = reportPicker(effectiveQ, periods).replace(/<button type="submit" name="refresh"[^>]*>[^<]*<\/button>/, "");
   return renderResort(report, new Date(), picker);
 }

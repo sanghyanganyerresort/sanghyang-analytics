@@ -272,31 +272,56 @@ export function detectCategory(input: ClassifierInput): MarketCategory {
 // 5. DETEKSI EVENT KEDALUWARSA (EXPIRED EVENT FILTER)
 // ----------------------------------------------------------------------
 
+const CLASSIFIER_DAY_MS = 86_400_000;
+const MAX_ARTICLE_AGE_DAYS = 365;
+const CLOSED_EVENT_MAX_AGE_DAYS = 180;
+const PREV_YEAR_WARM_MAX_AGE_DAYS = 90;
+const MIN_EVENT_YEAR_SCAN = 2015;
+
 export function isExpiredEvent(
   input: ClassifierInput,
-  referenceDate: Date = new Date("2026-11-13T00:00:00.000Z")
+  referenceDate: Date = input.referenceDate ?? new Date()
 ): boolean {
+  const ref = Number.isNaN(referenceDate.getTime()) ? new Date() : referenceDate;
   const combined = `${input.title} ${input.text}`.toLowerCase();
-  const currentYear = referenceDate.getFullYear();
+  const currentYear = ref.getUTCFullYear();
 
-  // Deteksi penyebutan tahun lampau (2020-2025) tanpa tahun berjalan (2026)
-  const pastYearMatch = combined.match(/\b(202[0-5])\b/);
-  if (pastYearMatch && !combined.includes(String(currentYear))) {
-    return true;
+  // 1. Evaluasi umur terbit berbasis jendela bergulir hari (tidak memutus berita 31 Des saat 1 Jan).
+  let ageDays: number | null = null;
+  if (input.publishedAt) {
+    const pubDate = new Date(input.publishedAt);
+    if (!Number.isNaN(pubDate.getTime())) {
+      ageDays = Math.floor((ref.getTime() - pubDate.getTime()) / CLASSIFIER_DAY_MS);
+      if (ageDays > MAX_ARTICLE_AGE_DAYS) {
+        return true;
+      }
+    }
   }
 
-  // Deteksi frasa penutupan event
+  // 2. Deteksi penyebutan tahun lampau dinamis: tahun lalu (currentYear - 1) hanya dianggap
+  // masih hangat pada transisi Jan-Feb UTC atau bila artikel masih baru (<= 90 hari).
+  const yearMatches = combined.match(/\b(20\d{2}|21\d{2})\b/g);
+  if (yearMatches) {
+    const years = yearMatches.map(Number);
+    const isPrevYearWarm =
+      ref.getUTCMonth() <= 1 || (ageDays !== null && ageDays <= PREV_YEAR_WARM_MAX_AGE_DAYS);
+    const minWarmYear = isPrevYearWarm ? currentYear - 1 : currentYear;
+    const mentionsWarmOrUpcoming = years.some((y) => y >= minWarmYear);
+    const mentionsStalePast = years.some((y) => y >= MIN_EVENT_YEAR_SCAN && y < minWarmYear);
+    if (mentionsStalePast && !mentionsWarmOrUpcoming) {
+      return true;
+    }
+  }
+
+  // 3. Deteksi frasa penutupan event memakai umur bergulir hari (bukan pemotongan tahun kalender).
   if (
     combined.includes("telah ditutup") ||
     combined.includes("resmi ditutup") ||
     combined.includes("telah berakhir") ||
     combined.includes("sukses digelar")
   ) {
-    if (input.publishedAt) {
-      const pubDate = new Date(input.publishedAt);
-      if (!isNaN(pubDate.getTime()) && pubDate.getFullYear() < currentYear) {
-        return true;
-      }
+    if (ageDays !== null && ageDays > CLOSED_EVENT_MAX_AGE_DAYS) {
+      return true;
     }
   }
 
@@ -350,9 +375,9 @@ export function calculateRelevanceScore(
   let freshnessScore = 15;
   if (input.publishedAt) {
     const pubDate = new Date(input.publishedAt);
-    const refDate = input.referenceDate ?? new Date("2026-11-13T00:00:00.000Z");
-    if (!isNaN(pubDate.getTime())) {
-      const diffDays = Math.floor((refDate.getTime() - pubDate.getTime()) / (1000 * 60 * 60 * 24));
+    const refDate = input.referenceDate ?? new Date();
+    if (!Number.isNaN(pubDate.getTime()) && !Number.isNaN(refDate.getTime())) {
+      const diffDays = Math.floor((refDate.getTime() - pubDate.getTime()) / CLASSIFIER_DAY_MS);
       if (diffDays <= 30) freshnessScore = 15;
       else if (diffDays <= 90) freshnessScore = 10;
       else if (diffDays <= 180) freshnessScore = 5;
@@ -377,7 +402,7 @@ export function isMarketRelevant(input: ClassifierInput): boolean {
   const { tier } = detectLocation(input);
   if (tier === "none") return false;
 
-  const expired = isExpiredEvent(input);
+  const expired = isExpiredEvent(input, input.referenceDate);
   if (expired) return false;
 
   const score = calculateRelevanceScore(input, category, tier, expired);
@@ -390,7 +415,7 @@ export function fallbackClassification(input: ClassifierInput): Classification {
 
   const { location, tier } = detectLocation(input);
   const category = detectCategory(input);
-  const expired = isExpiredEvent(input);
+  const expired = isExpiredEvent(input, input.referenceDate);
 
   const noise = isExcludedNoise(input);
   const relevanceScore = noise || expired || tier === "none" ? 0 : calculateRelevanceScore(input, category, tier, expired);

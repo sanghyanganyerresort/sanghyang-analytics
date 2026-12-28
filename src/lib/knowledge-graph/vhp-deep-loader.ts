@@ -50,6 +50,34 @@ const GL_JTYPE_LABELS: Readonly<Record<number, string>> = {
   7: "Tutup Buku / Closing",
 };
 
+/**
+ * Memilih tahun fiskal COA terbaru yang memiliki himpunan akun lengkap (`>= 50%` dari jumlah akun
+ * terbesar antar tahun), agar pergantian tahun ke tahun baru yang COA-nya masih parsial/0 tidak
+ * menimpa ringkasan akun neraca.
+ */
+export function selectCompleteFiscalYear(
+  countsByYear: ReadonlyArray<{ fiscalYear: number; accountCount: number }>,
+): number | null {
+  let peakCount = 0;
+  for (const row of countsByYear) {
+    if (Number.isFinite(row.accountCount) && row.accountCount > peakCount) {
+      peakCount = row.accountCount;
+    }
+  }
+  if (peakCount <= 0) return null;
+
+  let chosen: number | null = null;
+  for (const row of countsByYear) {
+    if (!Number.isFinite(row.fiscalYear) || !Number.isFinite(row.accountCount)) continue;
+    if (row.accountCount * 2 >= peakCount) {
+      if (chosen === null || row.fiscalYear > chosen) {
+        chosen = row.fiscalYear;
+      }
+    }
+  }
+  return chosen;
+}
+
 const AUDIT_CATEGORY_LABELS: Readonly<Record<string, string>> = {
   opening_mismatch: "Selisih saldo awal",
   obsolete_recipe_ingredient: "Bahan resep kode lama",
@@ -639,14 +667,26 @@ export async function loadVhpDeepSummaryForGraph(
     ),
     safeQuery(
       client.$queryRaw<{ fs_type: number; cnt: number }[]>`
-        WITH latest_fy AS (
-          SELECT max(fiscal_year) AS fy
+        WITH fy_counts AS (
+          SELECT fiscal_year, count(*)::int AS total_cnt
           FROM public.vhp_report_gl_bs_accounts
           WHERE property_id = ${propertyId}::uuid
+          GROUP BY fiscal_year
+        ),
+        max_cnt AS (
+          SELECT coalesce(max(total_cnt), 0) AS peak_cnt
+          FROM fy_counts
+        ),
+        chosen_fy AS (
+          SELECT max(fc.fiscal_year) AS fy
+          FROM fy_counts fc
+          CROSS JOIN max_cnt mc
+          WHERE mc.peak_cnt > 0
+            AND fc.total_cnt * 2 >= mc.peak_cnt
         )
         SELECT a.fs_type::int AS fs_type, count(*)::int AS cnt
         FROM public.vhp_report_gl_bs_accounts a
-        JOIN latest_fy lf ON lf.fy = a.fiscal_year
+        JOIN chosen_fy cf ON cf.fy = a.fiscal_year
         WHERE a.property_id = ${propertyId}::uuid
         GROUP BY a.fs_type
         ORDER BY a.fs_type ASC

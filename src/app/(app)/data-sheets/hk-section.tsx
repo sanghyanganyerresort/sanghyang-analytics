@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { ChevronDown, ChevronLeft, ChevronRight, Download, Search, ShieldCheck } from "lucide-react";
 import { DateInputID } from "@/components/ui/date-input-id";
 import { formatRp } from "@/lib/format-currency";
-import { formatDateID, formatDateTimeID } from "@/lib/format-date";
+import { formatDateID, formatDateTimeID, todayISO } from "@/lib/format-date";
 import type { SheetAuditLogsResult } from "@/lib/sheets/audit-log";
 import {
   addDaysIso,
@@ -360,7 +360,7 @@ function Summary({
   todayIso?: string;
   vhpRoomDays?: HkVhpRoomDay[];
 }) {
-  const monthStart = activeMonth ?? `${(todayIso ?? "2026-12-01").slice(0, 7)}-01`;
+  const monthStart = activeMonth ?? `${(todayIso ?? todayISO()).slice(0, 7)}-01`;
   const monthEnd = monthEndIso(monthStart);
   const effectiveToday =
     todayIso && todayIso >= monthStart && todayIso <= monthEnd ? todayIso : monthEnd;
@@ -579,7 +579,7 @@ function Usage({
   activeMonth: string | null;
   todayIso?: string;
 }) {
-  const monthStart = activeMonth ?? `${(todayIso ?? "2026-12-01").slice(0, 7)}-01`;
+  const monthStart = activeMonth ?? `${(todayIso ?? todayISO()).slice(0, 7)}-01`;
   const monthEnd = monthEndIso(monthStart);
   const effectiveToday =
     todayIso && todayIso >= monthStart && todayIso <= monthEnd ? todayIso : monthEnd;

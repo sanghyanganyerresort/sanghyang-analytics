@@ -34,6 +34,7 @@ import {
   collectGroupIdsByLevel,
   computeHierarchicalBarGeometry,
   computeHierarchicalDateX,
+  computeScheduleHorizonYears,
   createDefaultColumnExpansion,
   expandAllYears,
   expandQuarterWeeks,
@@ -81,15 +82,6 @@ import {
   type SchedulePrefill,
 } from "./schedule-item-modal";
 import { VhpTargetBadges } from "./vhp-target-picker";
-
-const START_YEAR = 2026;
-const END_YEAR = 2036;
-const HORIZON_START_ISO = `${START_YEAR}-01-01`;
-const HORIZON_END_ISO = `${END_YEAR}-12-31`;
-const HORIZON_YEARS: readonly number[] = Array.from(
-  { length: END_YEAR - START_YEAR + 1 },
-  (_, idx) => START_YEAR + idx,
-);
 
 const ROW_HEIGHT = 44;
 const HEADER_YEAR_H = 28;
@@ -198,10 +190,10 @@ function statusBadgeTone(status: ScheduleStatus): string {
   }
 }
 
-function clampHorizonYear(iso: string): number {
+function clampHorizonYear(iso: string, startYear: number, endYear: number): number {
   const yr = Number(iso.slice(0, 4));
-  if (!Number.isFinite(yr)) return START_YEAR;
-  return Math.min(END_YEAR, Math.max(START_YEAR, yr));
+  if (!Number.isFinite(yr)) return startYear;
+  return Math.min(endYear, Math.max(startYear, yr));
 }
 
 type VhpCatalogFetchResult =
@@ -253,10 +245,25 @@ export function MarketingGanttBoard({
   const [vhpCatalogLoading, setVhpCatalogLoading] = useState(!initialVhpCatalog);
   const [vhpCatalogError, setVhpCatalogError] = useState<string | null>(null);
   const vhpAbortRef = useRef<AbortController | null>(null);
-  const [columnExpansion, setColumnExpansion] = useState<ColumnExpansionState>(() =>
-    createDefaultColumnExpansion(initialData.todayIso, START_YEAR, END_YEAR),
+  const horizon = useMemo(
+    () => computeScheduleHorizonYears(data.todayIso, data.items),
+    [data.todayIso, data.items],
   );
-  const [activeYear, setActiveYear] = useState<number>(() => clampHorizonYear(initialData.todayIso));
+  const {
+    startYear: horizonStartYear,
+    endYear: horizonEndYear,
+    years: horizonYears,
+    startIso: horizonStartIso,
+    endIso: horizonEndIso,
+  } = horizon;
+  const [columnExpansion, setColumnExpansion] = useState<ColumnExpansionState>(() => {
+    const initH = computeScheduleHorizonYears(initialData.todayIso, initialData.items);
+    return createDefaultColumnExpansion(initialData.todayIso, initH.startYear, initH.endYear);
+  });
+  const [activeYear, setActiveYear] = useState<number>(() => {
+    const initH = computeScheduleHorizonYears(initialData.todayIso, initialData.items);
+    return clampHorizonYear(initialData.todayIso, initH.startYear, initH.endYear);
+  });
   const [compactWbs, setCompactWbs] = useState(false);
   const [mobileView, setMobileView] = useState<"list" | "gantt">("list");
 
@@ -302,8 +309,8 @@ export function MarketingGanttBoard({
   }, []);
 
   const scale: HierarchicalTimelineScale = useMemo(
-    () => buildHierarchicalTimeline(START_YEAR, END_YEAR, columnExpansion),
-    [columnExpansion],
+    () => buildHierarchicalTimeline(horizonStartYear, horizonEndYear, columnExpansion),
+    [horizonStartYear, horizonEndYear, columnExpansion],
   );
 
   const enabledCalendarCategories = useMemo(() => {
@@ -317,8 +324,8 @@ export function MarketingGanttBoard({
   }, [showNationalCuti, showSeasonal]);
 
   const calendarEvents = useMemo(
-    () => getIndonesiaCalendarEvents(HORIZON_START_ISO, HORIZON_END_ISO, enabledCalendarCategories),
-    [enabledCalendarCategories],
+    () => getIndonesiaCalendarEvents(horizonStartIso, horizonEndIso, enabledCalendarCategories),
+    [horizonStartIso, horizonEndIso, enabledCalendarCategories],
   );
 
   // Hitung penanda harian hanya untuk segmen kolom `granularity === "day"` yang sedang terbuka agar 0 lag.
@@ -443,26 +450,26 @@ export function MarketingGanttBoard({
   function handleFocusToday() {
     didAutoScrollRef.current = true;
     setMobileView("gantt");
-    const nextExp = createDefaultColumnExpansion(data.todayIso, START_YEAR, END_YEAR);
-    const nextScale = buildHierarchicalTimeline(START_YEAR, END_YEAR, nextExp);
+    const nextExp = createDefaultColumnExpansion(data.todayIso, horizonStartYear, horizonEndYear);
+    const nextScale = buildHierarchicalTimeline(horizonStartYear, horizonEndYear, nextExp);
     setColumnExpansion(nextExp);
-    setActiveYear(clampHorizonYear(data.todayIso));
+    setActiveYear(clampHorizonYear(data.todayIso, horizonStartYear, horizonEndYear));
     scheduleScrollToDate(data.todayIso, nextScale, true);
   }
 
   function handleCollapseAllYears() {
     didAutoScrollRef.current = true;
     const nextExp = collapseAllYears();
-    const nextScale = buildHierarchicalTimeline(START_YEAR, END_YEAR, nextExp);
+    const nextScale = buildHierarchicalTimeline(horizonStartYear, horizonEndYear, nextExp);
     setColumnExpansion(nextExp);
     setSelectedMoments([]);
-    scheduleScrollToDate(HORIZON_START_ISO, nextScale, true);
+    scheduleScrollToDate(horizonStartIso, nextScale, true);
   }
 
   function handleExpandAllQuarters() {
     didAutoScrollRef.current = true;
-    const nextExp = expandAllYears(START_YEAR, END_YEAR);
-    const nextScale = buildHierarchicalTimeline(START_YEAR, END_YEAR, nextExp);
+    const nextExp = expandAllYears(horizonStartYear, horizonEndYear);
+    const nextScale = buildHierarchicalTimeline(horizonStartYear, horizonEndYear, nextExp);
     setColumnExpansion(nextExp);
     setSelectedMoments([]);
     scheduleScrollToDate(`${activeYear}-01-01`, nextScale, true);
@@ -470,8 +477,8 @@ export function MarketingGanttBoard({
 
   function handleExpandActiveYearWeeks() {
     didAutoScrollRef.current = true;
-    const nextExp = expandQuarterWeeks(activeYear, START_YEAR, END_YEAR);
-    const nextScale = buildHierarchicalTimeline(START_YEAR, END_YEAR, nextExp);
+    const nextExp = expandQuarterWeeks(activeYear, horizonStartYear, horizonEndYear);
+    const nextScale = buildHierarchicalTimeline(horizonStartYear, horizonEndYear, nextExp);
     setColumnExpansion(nextExp);
     scheduleScrollToDate(`${activeYear}-01-01`, nextScale, true);
   }
@@ -483,7 +490,7 @@ export function MarketingGanttBoard({
     const nextExp: ColumnExpansionState = columnExpansion.expandedYears.has(year)
       ? columnExpansion
       : toggleExpandedYear(year, columnExpansion);
-    const nextScale = buildHierarchicalTimeline(START_YEAR, END_YEAR, nextExp);
+    const nextScale = buildHierarchicalTimeline(horizonStartYear, horizonEndYear, nextExp);
     if (nextExp !== columnExpansion) setColumnExpansion(nextExp);
     scheduleScrollToDate(`${year}-01-01`, nextScale);
   }
@@ -1031,7 +1038,7 @@ export function MarketingGanttBoard({
   });
 
   const isAllQuartersPreset =
-    columnExpansion.expandedYears.size === HORIZON_YEARS.length &&
+    columnExpansion.expandedYears.size === horizonYears.length &&
     visibleExpandedQuarters.length === 0;
 
   const isActiveYearWeeksPreset =
@@ -1046,7 +1053,7 @@ export function MarketingGanttBoard({
       {/* Header Halaman */}
       <PageHeader
         title="Jadwal Marketing"
-        subtitle="Perencanaan promo, event, dan program lintas outlet 2026 s.d. 2036 beserta pantauan promo media sosial."
+        subtitle={`Perencanaan promo, event, dan program lintas outlet ${horizonStartYear} s.d. ${horizonEndYear} beserta pantauan promo media sosial.`}
         actions={
           <>
             {!data.canEdit && (
@@ -1244,12 +1251,16 @@ export function MarketingGanttBoard({
             </div>
           </div>
 
-          {/* Chip Lompat Cepat Tahun 2026 s.d. 2036 */}
-          <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Lompat cepat ke tahun 2026 sampai 2036">
+          {/* Chip Lompat Cepat Tahun dinamis */}
+          <div
+            className="flex flex-wrap items-center gap-1.5"
+            role="group"
+            aria-label={`Lompat cepat ke tahun ${horizonStartYear} s.d. ${horizonEndYear}`}
+          >
             <span className="mr-1 text-[11px] font-bold uppercase tracking-wide text-navy-500">
-              Horizon 10 Tahun:
+              {`Horizon ${horizonStartYear} s.d. ${horizonEndYear}:`}
             </span>
-            {HORIZON_YEARS.map((yr) => {
+            {horizonYears.map((yr) => {
               const isExpanded = columnExpansion.expandedYears.has(yr);
               const isActive = activeYear === yr;
               return (
@@ -1988,7 +1999,7 @@ export function MarketingGanttBoard({
                       className="relative z-0 isolate shrink-0 select-none bg-cream-50"
                       style={{ width: `${scale.totalWidthPx}px`, height: `${TOTAL_HEADER_H}px` }}
                     >
-                      {/* Baris 1 (28px): Tahun (2026..2036) */}
+                      {/* Baris 1 (28px): Tahun dinamis */}
                       <div
                         className="relative border-b border-cream-300 bg-cream-100"
                         style={{ height: `${HEADER_YEAR_H}px` }}

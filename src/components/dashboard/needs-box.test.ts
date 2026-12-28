@@ -73,7 +73,7 @@ describe("NeedsBell RBAC untuk notifikasi Marketing / BOOKING BY WA", () => {
     }
   });
 
-  it("menyembunyikan ajakan Import BOOKING BY WA untuk akun read-only gm (saldo tetap tampil) dan owner (dashboardOnly tanpa saldo iklan)", async () => {
+  it("menyembunyikan ajakan Import BOOKING BY WA untuk akun read-only gm (saldo tetap tampil) dan direksi (dashboardOnly tanpa saldo iklan)", async () => {
     state.username = "gm";
     state.waImportCalls = 0;
     const gmEl = await NeedsBell({ reminders: null });
@@ -82,11 +82,11 @@ describe("NeedsBell RBAC untuk notifikasi Marketing / BOOKING BY WA", () => {
     expect(gmProps.items.some((i) => i.title === "Import file BOOKING BY WA")).toBe(false);
     expect(gmProps.items.some((i) => /Saldo iklan/i.test(i.title))).toBe(true);
 
-    state.username = "owner";
+    state.username = "direksi";
     state.waImportCalls = 0;
-    const ownerEl = await NeedsBell({ reminders: null });
-    const ownerProps = (ownerEl as { props: { items: { title: string }[] } }).props;
+    const direksiEl = await NeedsBell({ reminders: null });
+    const direksiProps = (direksiEl as { props: { items: { title: string }[] } }).props;
     expect(state.waImportCalls).toBe(0);
-    expect(ownerProps.items.some((i) => /BOOKING BY WA|Saldo iklan/i.test(i.title))).toBe(false);
+    expect(direksiProps.items.some((i) => /BOOKING BY WA|Saldo iklan/i.test(i.title))).toBe(false);
   });
 });

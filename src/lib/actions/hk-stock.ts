@@ -238,6 +238,12 @@ export async function openHkWebMonth(
   };
 }
 
+function isMissingBatchOpenRpcError(err: { code?: string | null; message?: string | null } | null | undefined): boolean {
+  if (!err) return false;
+  if (err.code === "PGRST202" || err.code === "42883") return true;
+  return /PGRST202|42883|could not find the function|does not exist/i.test(err.message ?? "");
+}
+
 /** Membuka bulan berjalan secara otomatis dan idempoten untuk seluruh divisi stok yang belum membukanya. */
 export async function ensureCurrentWebStockMonths(
   targetMonth: string,
@@ -260,19 +266,53 @@ export async function ensureCurrentWebStockMonths(
   }
 
   const supabase = await createClient();
-  const openedStores: WebStockStore[] = [];
-  for (const store of uniqueStores) {
-    const { data, error } = await supabase.rpc("open_web_stock_month", {
-      p_store: store,
-      p_target_month: targetMonth,
-      p_change_note: `Pembukaan otomatis bulan stok web ${storeDisplayName(store)} ${targetMonth.slice(0, 7)}`,
-    });
-    if (error) return { ok: false, error: translateRpcError(error.message) };
-    const res = (data ?? {}) as { created?: boolean };
-    if (res.created) openedStores.push(store);
+  const batchRes = await supabase.rpc("open_web_stock_months_batch", {
+    p_stores: uniqueStores,
+    p_target_month: targetMonth,
+  });
+
+  if (!batchRes.error && Array.isArray(batchRes.data)) {
+    const openedStores = (batchRes.data as unknown[]).filter(
+      (s): s is WebStockStore => typeof s === "string" && isWebStockStore(s),
+    );
+    if (openedStores.length > 0) {
+      invalidateAfterHkStockChange(me.propertyId);
+    }
+    return {
+      ok: true,
+      periodMonth: targetMonth,
+      openedStores,
+      message:
+        openedStores.length > 0
+          ? `Bulan baru otomatis disiapkan untuk ${openedStores.map(storeDisplayName).join(", ")}.`
+          : "Semua divisi sudah terbuka untuk bulan ini.",
+    };
   }
 
-  invalidateAfterHkStockChange(me.propertyId);
+  if (batchRes.error && !isMissingBatchOpenRpcError(batchRes.error)) {
+    return { ok: false, error: translateRpcError(batchRes.error.message) };
+  }
+
+  // Fallback sekuensial bila migrasi 0142 (open_web_stock_months_batch) belum terpasang atau pada mock tes lama.
+  // Blok finally memastikan invalidasi cache tetap berjalan untuk divisi yang sudah telanjur terbuka walau divisi berikutnya gagal.
+  const openedStores: WebStockStore[] = [];
+  try {
+    for (const store of uniqueStores) {
+      const { data, error } = await supabase.rpc("open_web_stock_month", {
+        p_store: store,
+        p_target_month: targetMonth,
+        p_change_note: `Pembukaan otomatis bulan stok web ${storeDisplayName(store)} ${targetMonth.slice(0, 7)}`,
+      });
+      if (error) return { ok: false, error: translateRpcError(error.message) };
+      const res = (data ?? {}) as { created?: boolean };
+      if (res.created) openedStores.push(store);
+    }
+  } finally {
+    if (openedStores.length > 0) {
+      invalidateAfterHkStockChange(me.propertyId);
+    }
+  }
+
   return {
     ok: true,
     periodMonth: targetMonth,

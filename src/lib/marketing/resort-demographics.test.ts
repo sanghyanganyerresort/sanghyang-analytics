@@ -510,7 +510,7 @@ describe("vhp-cloud schema & Knowledge Graph isolation untuk guest_demographics"
 describe("RBAC parity lintas seluruh akun Marketing (Strategy Demografi VHP + Media Sosial)", () => {
   const MARKETING_ALLOWED_EDITORS = ["farras", "demon", "awi", "trian", "hera", "fadil"] as const;
   const MARKETING_ALLOWED_READONLY = ["gm"] as const;
-  const MARKETING_BLOCKED_USERS = ["owner", "direksi", "farhan", "devita", "gita", "dian", "fo", "yudi"] as const;
+  const MARKETING_BLOCKED_USERS = ["direksi", "farhan", "devita", "gita", "dian", "fo", "yudi"] as const;
 
   it("memastikan seluruh akun berizin Marketing mendapat akses Strategy & Media Sosial secara konsisten (termasuk GM read-only)", async () => {
     for (const user of [...MARKETING_ALLOWED_EDITORS, ...MARKETING_ALLOWED_READONLY]) {

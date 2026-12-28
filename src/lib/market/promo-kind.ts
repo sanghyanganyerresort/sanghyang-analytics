@@ -35,7 +35,10 @@ export interface KindAnswer {
   eventEndDate: string | null;
 }
 
-export function buildKindPrompt(rows: KindCandidate[]): string {
+export function buildKindPrompt(rows: KindCandidate[], referenceDate: Date = new Date()): string {
+  const exampleYear = Number.isNaN(referenceDate.getTime())
+    ? new Date().getUTCFullYear()
+    : referenceDate.getUTCFullYear();
   const items = rows.map((r) => ({
     id: r.id,
     kompetitor: r.competitor,
@@ -47,7 +50,7 @@ export function buildKindPrompt(rows: KindCandidate[]): string {
   return `${PROMO_ANALYST}
 Tentukan jenis setiap penawaran kompetitor berikut dari judul dan ringkasannya.
 ${KIND_RULES}
-Untuk event, isi "eventDate" (YYYY-MM-DD) hanya bila tanggal acaranya tertulis di judul atau ringkasan, atau pasti dari nama hari besarnya (mis. malam tahun baru 2026 = 2026-12-31); "eventEndDate" bila acaranya lebih dari satu hari. "tanggalTercatat" bisa berupa tanggal posting, jadi jangan disalin sebagai tanggal acara. Tidak pasti = null. Untuk promo, keduanya null.
+Untuk event, isi "eventDate" (YYYY-MM-DD) hanya bila tanggal acaranya tertulis di judul atau ringkasan, atau pasti dari nama hari besarnya (mis. malam tahun baru ${exampleYear} = ${exampleYear}-12-31); "eventEndDate" bila acaranya lebih dari satu hari. "tanggalTercatat" bisa berupa tanggal posting, jadi jangan disalin sebagai tanggal acara. Tidak pasti = null. Untuk promo, keduanya null.
 
 Penawaran:
 ${JSON.stringify(items, null, 1)}

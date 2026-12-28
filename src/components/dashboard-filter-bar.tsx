@@ -14,10 +14,13 @@ export function DashboardFilterBar({
   activeMode,
   activeStartDate,
   activeEndDate,
+  showReset,
 }: {
   activeMode: DashboardFilterMode;
   activeStartDate: string;
   activeEndDate: string;
+  /** Override to show Reset for explicit non-range query filters (e.g. ?mode=month&month=...) that should return to `/`. */
+  showReset?: boolean;
 }) {
   const router = useRouter();
   const [pending, startTransition] = useTransition();
@@ -25,6 +28,7 @@ export function DashboardFilterBar({
   const [draft, setDraft] = useState<{ base: string; startDate: string; endDate: string } | null>(null);
   const startDate = draft && draft.base === baseKey ? draft.startDate : activeStartDate;
   const endDate = draft && draft.base === baseKey ? draft.endDate : activeEndDate;
+  const canReset = showReset ?? activeMode === "range";
 
   const go = (href: string) => startTransition(() => router.push(href, { scroll: false }));
 
@@ -75,7 +79,7 @@ export function DashboardFilterBar({
           {pending ? <Bars className="h-4 w-4" /> : null}
           {pending ? "Memuat…" : "Terapkan"}
         </button>
-        {activeMode === "range" && (
+        {canReset && (
           <button
             type="button"
             onClick={() => {

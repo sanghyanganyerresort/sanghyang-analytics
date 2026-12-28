@@ -199,6 +199,22 @@ export function sha256(text: string): string {
   return crypto.createHash("sha256").update(text).digest("hex");
 }
 
+/**
+ * Menentukan tanggal ulasan untuk kolom NOT NULL `CompetitorReview.reviewDate`:
+ * memakai `published_at` valid bila tersedia, atau waktu pengambilan aktual `capturedAt`
+ * (tanpa tanggal fallback buatan seperti 2026-01-01).
+ */
+export function resolveEvidenceReviewDate(
+  publishedAt: string | null | undefined,
+  capturedAt: Date = new Date(),
+): Date {
+  if (publishedAt) {
+    const parsed = new Date(publishedAt);
+    if (!Number.isNaN(parsed.getTime())) return parsed;
+  }
+  return capturedAt;
+}
+
 export const ENTITY_DEFINITIONS: Record<string, {
   name: string;
   location: string;
@@ -311,8 +327,8 @@ export async function ingestCrawlAiEvidence(options?: {
     const compId = competitorMap.get(ev.entity_id);
     if (!compId) continue;
 
-    const reviewDate = ev.published_at ? new Date(ev.published_at) : new Date("2026-01-01T00:00:00Z");
-    const validDate = isNaN(reviewDate.getTime()) ? new Date("2026-01-01T00:00:00Z") : reviewDate;
+    const capturedAt = new Date();
+    const validDate = resolveEvidenceReviewDate(ev.published_at, capturedAt);
     const ratingDec = parseRating(ev.rating);
     const sentiment = parseSentiment(ev.sentiment);
     const source = ev.platform || "Google Travel";
@@ -335,7 +351,7 @@ export async function ingestCrawlAiEvidence(options?: {
         sentiment,
         themes,
         sourceUrl: ev.url,
-        capturedAt: new Date(),
+        capturedAt,
       },
       create: {
         competitorId: compId,
@@ -348,7 +364,7 @@ export async function ingestCrawlAiEvidence(options?: {
         text: ev.text,
         sentiment,
         themes,
-        capturedAt: new Date(),
+        capturedAt,
         version: 1,
       },
     });

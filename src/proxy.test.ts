@@ -338,8 +338,8 @@ describe("proxy auth guard", () => {
       expect(res.headers.get("location"), `gm GET ${allowedRead}`).toBeNull();
     }
 
-    // 2. Direksi (owner): HANYA Dashboard (/), /pengaturan, /api/dashboard/export-vhp-pdf (GET), /login, /api/health
-    claimsState.claims = { sub: "user-owner", email: "owner@sanghyang-analytics.local" };
+    // 2. Direksi (direksi): HANYA Dashboard (/), /pengaturan, /api/dashboard/export-vhp-pdf (GET), /login, /api/health
+    claimsState.claims = { sub: "user-direksi", email: "direksi@sanghyang-analytics.local" };
 
     for (const allowedDireksi of [
       "http://localhost:3001/",
@@ -347,8 +347,8 @@ describe("proxy auth guard", () => {
       "http://localhost:3001/api/dashboard/export-vhp-pdf?startDate=2026-12-01&endDate=2026-12-10",
     ]) {
       const res = await proxy(new NextRequest(allowedDireksi));
-      expect(res.status, `owner ALLOW ${allowedDireksi}`).toBe(200);
-      expect(res.headers.get("location"), `owner ALLOW ${allowedDireksi}`).toBeNull();
+      expect(res.status, `direksi ALLOW ${allowedDireksi}`).toBe(200);
+      expect(res.headers.get("location"), `direksi ALLOW ${allowedDireksi}`).toBeNull();
     }
 
     // Server Action POST pada /pengaturan (ubah password sendiri / signOut) tetap lolos edge proxy
@@ -377,10 +377,10 @@ describe("proxy auth guard", () => {
       "http://localhost:3001/knowledge-graph",
     ]) {
       const res = await proxy(new NextRequest(blockedDireksiPage));
-      expect(res.status, `owner BLOCK PAGE ${blockedDireksiPage}`).toBe(307);
+      expect(res.status, `direksi BLOCK PAGE ${blockedDireksiPage}`).toBe(307);
       const target = new URL(res.headers.get("location")!);
-      expect(target.pathname, `owner BLOCK PAGE ${blockedDireksiPage}`).toBe("/");
-      expect(target.search, `owner BLOCK PAGE ${blockedDireksiPage}`).toBe("");
+      expect(target.pathname, `direksi BLOCK PAGE ${blockedDireksiPage}`).toBe("/");
+      expect(target.search, `direksi BLOCK PAGE ${blockedDireksiPage}`).toBe("");
     }
 
     for (const blockedDireksiApi of [
@@ -393,19 +393,44 @@ describe("proxy auth guard", () => {
       { url: "http://localhost:3001/api/engineering/photo/11111111-1111-4111-8111-111111111111/before", method: "GET" },
     ]) {
       const res = await proxy(new NextRequest(blockedDireksiApi.url, { method: blockedDireksiApi.method }));
-      expect(res.status, `owner BLOCK API ${blockedDireksiApi.method} ${blockedDireksiApi.url}`).toBe(403);
-      expect(await res.json(), `owner BLOCK API ${blockedDireksiApi.url}`).toEqual(forbiddenError);
+      expect(res.status, `direksi BLOCK API ${blockedDireksiApi.method} ${blockedDireksiApi.url}`).toBe(403);
+      expect(await res.json(), `direksi BLOCK API ${blockedDireksiApi.url}`).toEqual(forbiddenError);
     }
 
-    // Akun kukuh sudah dihapus dari STAFF_ACCESS: tidak lagi mendapat akses ekspor PDF VHP maupun Pantauan Harian
-    claimsState.claims = { sub: "user-kukuh", email: "kukuh@sanghyang-analytics.local" };
-    const kukuhPdfRes = await proxy(
-      new NextRequest("http://localhost:3001/api/dashboard/export-vhp-pdf?startDate=2026-12-01&endDate=2026-12-10"),
-    );
-    expect(kukuhPdfRes.status, "kukuh BLOCK /api/dashboard/export-vhp-pdf").toBe(403);
-    const kukuhMonitorRes = await proxy(new NextRequest("http://localhost:3001/pantauan-harian"));
-    expect(kukuhMonitorRes.status, "kukuh BLOCK /pantauan-harian").toBe(307);
-    expect(kukuhMonitorRes.headers.get("location")).toBe("http://localhost:3001/");
+    // Akun pensiun kukuh dan owner wajib ditolak fail-closed sebagai sesi tidak sah (401 API, redirect /login halaman)
+    for (const retiredUser of ["kukuh", "owner"]) {
+      claimsState.claims = { sub: `user-${retiredUser}`, email: `${retiredUser}@sanghyang-analytics.local` };
+      for (const apiUrl of [
+        "http://localhost:3001/api/dashboard/export-vhp-pdf?startDate=2026-12-01&endDate=2026-12-10",
+        "http://localhost:3001/api/market-intelligence/summary?period=30d",
+        "http://localhost:3001/api/competitors",
+      ]) {
+        const res = await proxy(new NextRequest(apiUrl));
+        expect(res.status, `${retiredUser} 401 ${apiUrl}`).toBe(401);
+        expect(await res.json(), `${retiredUser} body ${apiUrl}`).toEqual({
+          ok: false,
+          error: "Sesi login telah berakhir. Silakan login ulang.",
+        });
+      }
+      for (const pageUrl of [
+        "http://localhost:3001/",
+        "http://localhost:3001/pantauan-harian",
+        "http://localhost:3001/data-sheets",
+        "http://localhost:3001/pengaturan",
+      ]) {
+        const res = await proxy(new NextRequest(pageUrl));
+        expect(res.status, `${retiredUser} 307 ${pageUrl}`).toBe(307);
+        expect(new URL(res.headers.get("location")!).pathname, `${retiredUser} -> /login ${pageUrl}`).toBe("/login");
+      }
+    }
+
+    // Email eksternal non-aplikasi wajib ditolak fail-closed tanpa redirect loop di /
+    claimsState.claims = { sub: "user-ext", email: "attacker@gmail.com" };
+    const extRoot = await proxy(new NextRequest("http://localhost:3001/"));
+    expect(extRoot.status).toBe(307);
+    expect(new URL(extRoot.headers.get("location")!).pathname).toBe("/login");
+    const extApi = await proxy(new NextRequest("http://localhost:3001/api/market-intelligence/summary"));
+    expect(extApi.status).toBe(403);
 
     // Tidak ada regresi untuk akun penuh (farras)
     claimsState.claims = { sub: "user-farras", email: "farras@sanghyang-analytics.local" };
@@ -493,8 +518,8 @@ describe("proxy auth guard", () => {
       expect(await res.json()).toEqual(readOnlyError);
     }
 
-    // 4. Direksi (owner & direksi): halaman redirect 307 ke /, seluruh API GET/POST/PATCH/DELETE 403 forbidden
-    for (const username of ["owner", "direksi"]) {
+    // 4. Direksi (direksi): halaman redirect 307 ke /, seluruh API GET/POST/PATCH/DELETE 403 forbidden
+    for (const username of ["direksi"]) {
       claimsState.claims = { sub: `user-${username}`, email: `${username}@sanghyang-analytics.local` };
       const pageRes = await proxy(new NextRequest("http://localhost:3001/jadwal-marketing"));
       expect(pageRes.status, `${username} page`).toBe(307);

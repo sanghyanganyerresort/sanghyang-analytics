@@ -97,9 +97,20 @@ function statusBadgeClass(status: DmlVhpMatchStatus, lateTracked?: DmlLateTracke
   }
 }
 
-function statusBadgeText(status: DmlVhpMatchStatus, lateTracked?: DmlLateTrackedPurchase | null): string {
+function statusBadgeText(
+  status: DmlVhpMatchStatus,
+  lateTracked?: DmlLateTrackedPurchase | null,
+  listDate?: string | null,
+): string {
   if (status === "unpurchased" && lateTracked) {
-    return `Masuk Susulan · ${formatDateID(lateTracked.firstDate).slice(0, 5)}`;
+    const formatted = formatDateID(lateTracked.firstDate);
+    const crossYear =
+      Boolean(listDate) &&
+      lateTracked.firstDate.slice(0, 4) !== String(listDate).slice(0, 4);
+    const dateLabel = crossYear
+      ? `${formatted.slice(0, 6)}${formatted.slice(8, 10)}`
+      : formatted.slice(0, 5);
+    return `Masuk Susulan · ${dateLabel}`;
   }
   return dmlMatchStatusLabel(status);
 }
@@ -519,12 +530,12 @@ export function DmlSection({
           <span
             className={`inline-block whitespace-nowrap rounded-full px-2.5 py-1 text-xs font-bold ${statusBadgeClass(r.status, r.lateTracked)}`}
           >
-            {statusBadgeText(r.status, r.lateTracked)}
+            {statusBadgeText(r.status, r.lateTracked, selected?.list_date)}
           </span>
         ),
       },
     ],
-    [activeOutletFilter],
+    [activeOutletFilter, selected?.list_date],
   );
 
   const outsideColumns = useMemo<Column<DmlOutsidePurchaseItem>[]>(
@@ -1304,7 +1315,7 @@ export function DmlSection({
                                             <span
                                               className={`inline-block whitespace-nowrap rounded-full px-2.5 py-1 text-xs font-bold ${statusBadgeClass(it.status, it.lateTracked)}`}
                                             >
-                                              {statusBadgeText(it.status, it.lateTracked)}
+                                              {statusBadgeText(it.status, it.lateTracked, selected?.list_date)}
                                             </span>
                                           </td>
                                         </tr>

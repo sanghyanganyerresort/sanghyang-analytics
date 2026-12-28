@@ -1345,7 +1345,8 @@ function fitDampedEtsWithConfig(
   cfg: EtsHyperparams,
 ): DampedEtsState {
   const yLog = y.map((v) => toLogTarget(v, logScale));
-  const lastDate = dates[dates.length - 1] ?? "2026-01-01";
+  const fallbackYearStart = `${new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Jakarta" }).slice(0, 4)}-01-01`;
+  const lastDate = dates[dates.length - 1] ?? fallbackYearStart;
   const meanLog = yLog.length > 0 ? yLog.reduce((s, v) => s + v, 0) / yLog.length : 0;
 
   const initSeasonals = new Array<number>(7).fill(0);

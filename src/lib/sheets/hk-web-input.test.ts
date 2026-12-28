@@ -33,6 +33,7 @@ import {
   sortHkItemsForInput,
   stockDayView,
   STOCK_BACKDATE_GRACE_DAYS,
+  VHP_AUTO_SYNC_GRACE_DAYS,
   STOCK_INPUT_OPEN_FROM,
   storeDisplayName,
   storeItemCodePrefix,
@@ -556,9 +557,10 @@ describe("validateWebStockItem, suggestNextWebMonth, preview & CSV", () => {
     expect(plan.inserts).toEqual([]);
   });
 
-  it("membuka backdate tanpa batas hari untuk periode berjalan/lampau, tetap menolak masa depan, dan menjaga isVhpAutoSyncPeriodOpen untuk sync latar belakang", () => {
-    expect(STOCK_BACKDATE_GRACE_DAYS).toBe(3);
-    expect(addDaysIso("2026-12-31", 3)).toBe("2027-01-03");
+  it("membuka backdate tanpa batas hari untuk periode berjalan/lampau, tetap menolak masa depan, dan menjaga isVhpAutoSyncPeriodOpen (+8 hari & activeVhpInventoryPeriodMonth) untuk sync latar belakang", () => {
+    expect(VHP_AUTO_SYNC_GRACE_DAYS).toBe(8);
+    expect(STOCK_BACKDATE_GRACE_DAYS).toBe(8);
+    expect(addDaysIso("2026-12-31", 8)).toBe("2027-01-08");
     expect(monthEndIso("2026-12-01")).toBe("2026-12-31");
     expect(monthEndIso("2028-02-01")).toBe("2028-02-29");
     expect(monthEndIso("2027-02-01")).toBe("2027-02-28");
@@ -587,10 +589,14 @@ describe("validateWebStockItem, suggestNextWebMonth, preview & CSV", () => {
     expect(pastMonth.defaultDate).toBe("2026-12-31");
     expect(validateStockPeriodNotLocked("2026-12-01", "2027-01-10")).toBeNull();
 
-    // Sync latar belakang otomatis VHP tetap melindungi bulan lampau (setelah +3 hari tutup bulan)
-    expect(isVhpAutoSyncPeriodOpen("2026-12-01", "2027-01-03")).toBe(true);
-    expect(isVhpAutoSyncPeriodOpen("2026-12-01", "2027-01-04")).toBe(false);
+    // Sync latar belakang otomatis VHP melindungi bulan lampau mulai tgl 9 (+8 hari = tgl 1–8 sesuai ADR-015) kecuali activeVhpInventoryPeriodMonth masih terbuka
+    expect(isVhpAutoSyncPeriodOpen("2026-12-01", "2027-01-04")).toBe(true);
+    expect(isVhpAutoSyncPeriodOpen("2026-12-01", "2027-01-08")).toBe(true);
+    expect(isVhpAutoSyncPeriodOpen("2026-12-01", "2027-01-09")).toBe(false);
+    expect(isVhpAutoSyncPeriodOpen("2026-12-01", "2027-01-12", VHP_AUTO_SYNC_GRACE_DAYS, "2026-12-01")).toBe(true);
+    expect(isVhpAutoSyncPeriodOpen("2026-11-01", "2027-01-12", VHP_AUTO_SYNC_GRACE_DAYS, "2026-12-01")).toBe(false);
     expect(isVhpAutoSyncPeriodOpen("2027-01-01", "2026-12-10")).toBe(false);
+    expect(isVhpAutoSyncPeriodOpen("2027-02-01", "2027-01-12", VHP_AUTO_SYNC_GRACE_DAYS, "2026-12-01")).toBe(false);
 
     // Bulan masa depan (Januari 2027 saat hari ini 3 Des 2026) wajib ditolak
     expect(computeStockPeriodWindow("2027-01-01", "2026-12-03")).toMatchObject({

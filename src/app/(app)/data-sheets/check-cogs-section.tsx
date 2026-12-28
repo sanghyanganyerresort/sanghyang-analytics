@@ -180,6 +180,28 @@ function shiftIsoDays(iso: string, deltaDays: number): string {
   return dt.toISOString().slice(0, 10);
 }
 
+const AUDIT_SHORT_MONTHS = [
+  "Jan",
+  "Feb",
+  "Mar",
+  "Apr",
+  "Mei",
+  "Jun",
+  "Jul",
+  "Agu",
+  "Sep",
+  "Okt",
+  "Nov",
+  "Des",
+] as const;
+
+function formatAuditPeriodShort(periodMonth: string): string {
+  const m = Number(periodMonth.slice(5, 7));
+  const y = periodMonth.slice(0, 4);
+  if (!Number.isInteger(m) || m < 1 || m > 12 || !/^\d{4}$/.test(y)) return periodMonth;
+  return `${AUDIT_SHORT_MONTHS[m - 1]} ${y}`;
+}
+
 function monthStartIso(iso: string): string {
   return `${iso.slice(0, 7)}-01`;
 }
@@ -260,6 +282,7 @@ export function CheckCogsSection({
   const [consumptionRows, setConsumptionRows] = useState<VhpPosDailyConsumptionRow[]>([]);
   const [tempCodeAlerts, setTempCodeAlerts] = useState<VhpInventoryAuditAlertRow[]>([]);
   const [obsoleteAlerts, setObsoleteAlerts] = useState<VhpInventoryAuditAlertRow[]>([]);
+  const [auditEffectiveMonth, setAuditEffectiveMonth] = useState<string | null>(null);
   const [loadedOnce, setLoadedOnce] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const [tempCodesError, setTempCodesError] = useState<string | null>(null);
@@ -332,6 +355,7 @@ export function CheckCogsSection({
           setConsumptionRows([]);
           setTempCodeAlerts([]);
           setObsoleteAlerts([]);
+          setAuditEffectiveMonth(null);
           setLoadedOnce(true);
           return;
         }
@@ -359,6 +383,14 @@ export function CheckCogsSection({
           prevObsoleteRes && prevObsoleteRes.ok && prevObsoleteRes.data.schemaReady ? prevObsoleteRes.data.alerts : [],
         );
 
+        const resolvedEffective =
+          (obsoleteRes.ok && obsoleteRes.data.schemaReady && obsoleteRes.data.effectivePeriodMonth
+            ? obsoleteRes.data.effectivePeriodMonth
+            : null) ??
+          (tempRes.ok && tempRes.data.schemaReady && tempRes.data.effectivePeriodMonth
+            ? tempRes.data.effectivePeriodMonth
+            : null);
+
         setError(null);
         setTempCodesError(tempErrMsg);
         setObsoleteError(obsoleteErrMsg);
@@ -368,6 +400,7 @@ export function CheckCogsSection({
         setConsumptionRows(consRes.ok && consRes.data.schemaReady ? consRes.data.rows : []);
         setTempCodeAlerts(mergedTempAlerts);
         setObsoleteAlerts(mergedObsoleteAlerts);
+        setAuditEffectiveMonth(resolvedEffective && resolvedEffective !== auditMonth ? resolvedEffective : null);
         setLoadedOnce(true);
       } catch {
         if (!active) return;
@@ -379,6 +412,7 @@ export function CheckCogsSection({
         setConsumptionRows([]);
         setTempCodeAlerts([]);
         setObsoleteAlerts([]);
+        setAuditEffectiveMonth(null);
         setLoadedOnce(true);
       }
     });
@@ -747,6 +781,11 @@ export function CheckCogsSection({
                 ? "Mengambil data audit kode barang..."
                 : `${tempCodesError ? "kode sementara gagal dimuat" : `${tempCodeAlerts.length} barang kode sementara`} · ${obsoleteError ? "bahan kode lama gagal dimuat" : `${stockObsoleteAlerts.length} bahan resep stok 0${freshDmlAlerts.length > 0 ? ` (+${freshDmlAlerts.length} DML segar non-stok)` : ""}`}`}
             </p>
+            {auditEffectiveMonth && (
+              <p className="mt-1 text-[11px] font-semibold text-blue-800">
+                {`Acuan audit VHP: ${formatAuditPeriodShort(auditEffectiveMonth)} (audit bulan berjalan belum selesai)`}
+              </p>
+            )}
           </div>
         </div>
 
@@ -1140,6 +1179,11 @@ export function CheckCogsSection({
         <div className="space-y-3">
           <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-xs leading-relaxed text-slate-700">
             Bahan di bawah ini terpakai di resep penjualan kasir, tetapi stok awal dan barang masuknya di seluruh gudang VHP masih 0. Sistem menahannya di sini agar stok Daily Inventory tidak minus palsu. Prioritaskan mengganti kode <strong>Minuman</strong> dan kode nonaktif <strong>(xxx)</strong> di resep VHP; bahan segar belanja pasar harian (DML) wajar bila tidak disimpan di gudang.
+            {auditEffectiveMonth && (
+              <span className="mt-1 block font-semibold text-blue-900">
+                {`Acuan audit VHP: ${formatAuditPeriodShort(auditEffectiveMonth)} (menunggu tutup buku & audit bulan berjalan selesai di VHP).`}
+              </span>
+            )}
           </div>
           <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
             <div className="overflow-x-auto">

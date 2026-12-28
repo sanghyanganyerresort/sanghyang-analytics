@@ -811,7 +811,7 @@ test("buildKnowledgeGraph DB lokal lengkap: 0 TPK BPS, seluruh 8 stream VHP Clou
     assert.equal(isPathAllowedForUser(allowedUser, "/api/knowledge-graph"), true, `${allowedUser} wajib memiliki akses ke /api/knowledge-graph`);
     assert.equal(isDataSheetsOnlyUser(allowedUser), false);
   }
-  for (const blockedUser of ["devita", "owner", "direksi"]) {
+  for (const blockedUser of ["devita", "direksi"]) {
     assert.equal(isPathAllowedForUser(blockedUser, "/knowledge-graph"), false, `${blockedUser} tidak boleh mengakses /knowledge-graph`);
     assert.equal(isPathAllowedForUser(blockedUser, "/api/knowledge-graph"), false, `${blockedUser} diblokir di API Knowledge Graph`);
   }

@@ -100,8 +100,8 @@ describe("PengaturanPage user filtering", () => {
       { id: "u1", email: "awi@sanghyang-analytics.local", created_at: "2026-11-01T00:00:00Z", banned_until: null },
       { id: "u2", email: "demon@gmail.com", created_at: "2026-11-02T00:00:00Z", banned_until: null },
       { id: "u2-shadow", email: "demon@sanghyang-analytics.local", created_at: "2026-11-02T01:00:00Z", banned_until: null },
-      { id: "u-owner", email: "owner@sanghyang-analytics.local", created_at: "2026-11-02T02:00:00Z", banned_until: null },
-      { id: "u-direksi-shadow", email: "direksi@sanghyang-analytics.local", created_at: "2026-11-02T03:00:00Z", banned_until: null },
+      { id: "u-direksi", email: "direksi@sanghyang-analytics.local", created_at: "2026-11-02T02:00:00Z", banned_until: null },
+      { id: "u-direksi-dup", email: "DIREKSI@SANGHYANG-ANALYTICS.LOCAL", created_at: "2026-11-02T03:00:00Z", banned_until: null },
       { id: "u3", email: "other-app-user@gmail.com", created_at: "2026-11-03T00:00:00Z", banned_until: null },
       { id: "u4", email: "outsider@example.com", created_at: "2026-11-04T00:00:00Z", banned_until: null },
       { id: "u5", email: undefined, created_at: "2026-11-05T00:00:00Z", banned_until: null },
@@ -109,7 +109,7 @@ describe("PengaturanPage user filtering", () => {
     authUsers.profiles = [
       { id: "u1", role: "staff" },
       { id: "u2", role: "admin" },
-      { id: "u-owner", role: "staff" },
+      { id: "u-direksi", role: "staff" },
       { id: "u3", role: "staff" },
     ];
   });
@@ -121,8 +121,8 @@ describe("PengaturanPage user filtering", () => {
     expect(ownPassEl!.props.username).toBe("admin");
     const userAdminEl = findElementByType<{ users: ManagedUser[]; currentUserId: string }>(tree, UserAdmin);
     expect(userAdminEl).not.toBeNull();
-    expect(userAdminEl!.props.users.map((u) => u.username)).toEqual(["awi", "demon", "owner"]);
-    expect(userAdminEl!.props.users.map((u) => u.id)).toEqual(["u1", "u2", "u-owner"]);
+    expect(userAdminEl!.props.users.map((u) => u.username)).toEqual(["awi", "demon", "direksi"]);
+    expect(userAdminEl!.props.users.map((u) => u.id)).toEqual(["u1", "u2", "u-direksi"]);
   });
 
   it("mengalihkan pengunjung tanpa sesi ke /login", async () => {
@@ -132,14 +132,13 @@ describe("PengaturanPage user filtering", () => {
     expect(authUsers.targetCalls).toBe(0);
   });
 
-  it("menampilkan HANYA ChangeOwnPassword tanpa mengeksekusi kueri admin untuk non-admin, devita, gm, owner, dan direksi (meski role admin)", async () => {
+  it("menampilkan HANYA ChangeOwnPassword tanpa mengeksekusi kueri admin untuk non-admin, devita, gm, dan direksi (meski role admin)", async () => {
     for (const account of [
       { username: "awi", role: "staff" },
       { username: "trian", role: "staff" },
       { username: "fadil", role: "staff" },
       { username: "devita", role: "admin" },
       { username: "gm", role: "admin" },
-      { username: "owner", role: "admin" },
       { username: "direksi", role: "admin" },
     ]) {
       authUsers.listUsersCalls = 0;

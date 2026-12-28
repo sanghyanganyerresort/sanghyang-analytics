@@ -1,13 +1,27 @@
 /**
- * Kalender Libur Nasional, Cuti Bersama, dan Musim Wisata Indonesia (2026-2036).
- * Modul murni deterministik:
+ * Kalender Libur Nasional, Cuti Bersama, dan Musim Wisata Indonesia (2026-2036 + generator dinamis untuk tahun mana pun).
+ * Modul murni deterministik (tanpa ketergantungan impor balik ke modul forecast):
  * - 2026: SKB 3 Menteri resmi.
- * - 2027: selaras dengan `src/lib/forecast/calendar-features.ts`.
+ * - 2027: selaras dengan kalender resmi Indonesia 2027.
  * - 2028-2036: hari libur tetap Masehi & algoritma Gregorian Easter (Jumat Agung, Paskah, Kenaikan) bersifat pasti,
  *   sedangkan hari raya lunar/Hijriah/Saka (Imlek, Nyepi, Waisak, Idul Fitri, Idul Adha, 1 Muharram, Maulid Nabi, Isra Mikraj)
  *   serta proyeksi Cuti Bersama ditandai jujur dengan `isProjection: true`.
+ * - Tahun lainnya (termasuk 2037+): dibangkitkan otomatis secara deterministik (hari libur tetap nasional, Gregorian Easter,
+ *   proyeksi Hijriah/Cuti Bersama bertanda `isProjection: true`, serta musim Libur Sekolah & Nataru).
  */
-import { addIsoDays, dayOfWeekUtc } from "@/lib/forecast/calendar-features";
+
+const CAL_DAY_MS = 86_400_000;
+const CURATED_MIN_YEAR = 2026;
+const CURATED_MAX_YEAR = 2036;
+
+function addIsoDays(iso: string, days: number): string {
+  const ts = Date.parse(`${iso}T00:00:00Z`);
+  return new Date(ts + days * CAL_DAY_MS).toISOString().slice(0, 10);
+}
+
+function dayOfWeekUtc(iso: string): number {
+  return new Date(`${iso}T00:00:00Z`).getUTCDay();
+}
 
 export type IndonesiaCalendarCategory = "national" | "cuti" | "seasonal";
 
@@ -379,13 +393,247 @@ const SEASONAL_SPANS: readonly Omit<IndonesiaCalendarEvent, "id">[] = [
   { date: "2036-06-16", endDate: "2036-07-13", name: "Libur Sekolah Tengah Tahun 2036", shortLabel: "Libur Sekolah", category: "seasonal", marketingHint: "Musim liburan keluarga tengah tahun." },
   { date: "2036-10-21", endDate: "2036-11-18", name: "Bulan Ramadhan 1458 H (Estimasi)", shortLabel: "Ramadhan", category: "seasonal", marketingHint: "Paket Bukber & corporate gathering Oktober-November.", isProjection: true },
   { date: "2036-11-17", endDate: "2036-11-24", name: "Libur Sekolah & Mudik Lebaran 2036 (Estimasi)", shortLabel: "Libur Lebaran", category: "seasonal", marketingHint: "Puncak wisata Lebaran November 2036.", isProjection: true },
-  { date: "2036-12-18", endDate: "2036-12-31", name: "Musim Nataru & Libur Sekolah Akhir Tahun", shortLabel: "Musim Nataru", category: "seasonal", marketingHint: "Puncak akhir tahun 2036." },
+  { date: "2036-12-18", endDate: "2037-01-02", name: "Musim Nataru & Libur Sekolah Akhir Tahun", shortLabel: "Musim Nataru", category: "seasonal", marketingHint: "Puncak akhir tahun 2036." },
 ];
 
-const ALL_NATIONAL_CUTI_BY_DATE = new Map<string, IndonesiaCalendarEvent[]>();
-const ALL_NATIONAL_CUTI_LIST: IndonesiaCalendarEvent[] = NATIONAL_AND_CUTI_EVENTS.map((e, idx) => {
-  const ev: IndonesiaCalendarEvent = {
-    id: `cal:${e.category}:${e.date}:${idx}`,
+interface YearCalendarBucket {
+  nationalCuti: IndonesiaCalendarEvent[];
+  seasonal: IndonesiaCalendarEvent[];
+  nationalCutiByDate: Map<string, IndonesiaCalendarEvent[]>;
+}
+
+const ALL_NATIONAL_CUTI_LIST: IndonesiaCalendarEvent[] = NATIONAL_AND_CUTI_EVENTS.map((e, idx) => ({
+  id: `cal:${e.category}:${e.date}:${idx}`,
+  date: e.date,
+  endDate: e.endDate ?? e.date,
+  name: e.name,
+  shortLabel: e.shortLabel,
+  category: e.category,
+  marketingHint: e.marketingHint,
+  isProjection: e.isProjection,
+}));
+
+const SEASONAL_LIST: IndonesiaCalendarEvent[] = SEASONAL_SPANS.map((s, idx) => ({
+  id: `cal:seasonal:${s.date}:${idx}`,
+  ...s,
+}));
+
+/** Konversi kalender Hijriah tabular deterministik ke Julian Day Number untuk proyeksi tahun 2037+. */
+function hijriToJulianDay(hYear: number, hMonth: number, hDay: number): number {
+  return (
+    Math.floor((11 * hYear + 3) / 30) +
+    354 * hYear +
+    30 * hMonth -
+    Math.floor((hMonth - 1) / 2) +
+    hDay +
+    1948440 -
+    385
+  );
+}
+
+function julianDayToIso(jd: number): string {
+  const l0 = jd + 68569;
+  const n = Math.floor((4 * l0) / 146097);
+  const l1 = l0 - Math.floor((146097 * n + 3) / 4);
+  const i = Math.floor((4000 * (l1 + 1)) / 1461001);
+  const l2 = l1 - Math.floor((1461 * i) / 4) + 31;
+  const j = Math.floor((80 * l2) / 2447);
+  const day = l2 - Math.floor((2447 * j) / 80);
+  const l3 = Math.floor(j / 11);
+  const month = j + 2 - 12 * l3;
+  const year = 100 * (n - 49) + i + l3;
+  return `${String(year).padStart(4, "0")}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+}
+
+function hijriToIso(hYear: number, hMonth: number, hDay: number): string {
+  return julianDayToIso(hijriToJulianDay(hYear, hMonth, hDay));
+}
+
+function thirdMondayOfJuneIso(year: number): string {
+  const june1Dow = dayOfWeekUtc(`${year}-06-01`);
+  const firstMondayDay = 1 + ((1 - june1Dow + 7) % 7);
+  const thirdMondayDay = firstMondayDay + 14;
+  return `${year}-06-${String(thirdMondayDay).padStart(2, "0")}`;
+}
+
+function generateDynamicYearBucket(year: number): YearCalendarBucket {
+  const yrPrefix = `${year}-`;
+  const rawNationalCuti: RawDatedEvent[] = [...buildFixedAndEasterHolidays(year)];
+  const rawSeasonal: Array<Omit<IndonesiaCalendarEvent, "id">> = [];
+
+  // Proyeksi Cuti Bersama Natal mengikuti pola hari kerja 2028-2036 (Min/Sen/Kam -> 26 Des, selain itu 24 Des).
+  const natalDow = dayOfWeekUtc(`${year}-12-25`);
+  const cutiNatalDate = natalDow === 0 || natalDow === 1 || natalDow === 4 ? `${year}-12-26` : `${year}-12-24`;
+  rawNationalCuti.push({
+    date: cutiNatalDate,
+    name: "Cuti Bersama Hari Raya Natal (Estimasi)",
+    shortLabel: "Cuti Natal",
+    category: "cuti",
+    marketingHint: `Long weekend Natal & puncak musim Nataru ${year}.`,
+    isProjection: true,
+  });
+
+  // Proyeksi hari raya Hijriah & bulan Ramadhan secara deterministik (ditandai isProjection: true).
+  const approxHy = Math.floor(((year - 622) * 33) / 32);
+  for (let hy = approxHy - 1; hy <= approxHy + 1; hy++) {
+    if (hy <= 0) continue;
+    const muharram = hijriToIso(hy, 1, 1);
+    if (muharram.startsWith(yrPrefix)) {
+      rawNationalCuti.push({
+        date: muharram,
+        name: `Tahun Baru Islam ${hy} H (1 Muharram, Estimasi)`,
+        shortLabel: "1 Muharram",
+        category: "national",
+        marketingHint: `Libur Tahun Baru Islam ${hy} H; paket keluarga & staycation.`,
+        isProjection: true,
+      });
+    }
+    const maulid = hijriToIso(hy, 3, 12);
+    if (maulid.startsWith(yrPrefix)) {
+      rawNationalCuti.push({
+        date: maulid,
+        name: "Maulid Nabi Muhammad SAW (Estimasi)",
+        shortLabel: "Maulid Nabi",
+        category: "national",
+        marketingHint: `Promo liburan keluarga Maulid Nabi ${year}.`,
+        isProjection: true,
+      });
+    }
+    const isra = hijriToIso(hy, 7, 27);
+    if (isra.startsWith(yrPrefix)) {
+      rawNationalCuti.push({
+        date: isra,
+        name: "Isra Mikraj Nabi Muhammad SAW (Estimasi)",
+        shortLabel: "Isra Mikraj",
+        category: "national",
+        marketingHint: `Libur Isra Mikraj ${year}; dorong paket short escape pantai.`,
+        isProjection: true,
+      });
+    }
+    const ramadanStart = hijriToIso(hy, 9, 1);
+    const eid1 = hijriToIso(hy, 10, 1);
+    const ramadanEnd = addIsoDays(eid1, -1);
+    if (ramadanStart.startsWith(yrPrefix)) {
+      rawSeasonal.push({
+        date: ramadanStart,
+        endDate: ramadanEnd,
+        name: `Bulan Ramadhan ${hy} H (Estimasi)`,
+        shortLabel: "Ramadhan",
+        category: "seasonal",
+        marketingHint: `Paket Iftar/Bukber & corporate gathering Ramadhan ${hy} H.`,
+        isProjection: true,
+      });
+    }
+    const eid2 = addIsoDays(eid1, 1);
+    const cutiBefore = addIsoDays(eid1, -1);
+    const cutiAfter = addIsoDays(eid1, 2);
+    const mudikStart = addIsoDays(eid1, -2);
+    const mudikEnd = addIsoDays(eid1, 5);
+    const eidYear = eid1.slice(0, 4);
+
+    if (eid1.startsWith(yrPrefix)) {
+      rawNationalCuti.push({
+        date: eid1,
+        name: `Hari Raya Idul Fitri ${hy} H (Estimasi Hari 1)`,
+        shortLabel: "Idul Fitri 1",
+        category: "national",
+        marketingHint: `Puncak okupansi Lebaran ${eidYear} (estimasi kalender Hijriah).`,
+        isProjection: true,
+      });
+    }
+    if (eid2.startsWith(yrPrefix)) {
+      rawNationalCuti.push({
+        date: eid2,
+        name: `Hari Raya Idul Fitri ${hy} H (Estimasi Hari 2)`,
+        shortLabel: "Idul Fitri 2",
+        category: "national",
+        marketingHint: `Libur keluarga Lebaran ${eidYear} & kuliner Sunset Grill.`,
+        isProjection: true,
+      });
+    }
+    if (cutiBefore.startsWith(yrPrefix)) {
+      rawNationalCuti.push({
+        date: cutiBefore,
+        name: `Cuti Bersama Idul Fitri ${hy} H (Estimasi)`,
+        shortLabel: "Cuti Lebaran",
+        category: "cuti",
+        marketingHint: `Awal rangkaian cuti bersama Lebaran ${eidYear}.`,
+        isProjection: true,
+      });
+    }
+    if (cutiAfter.startsWith(yrPrefix)) {
+      rawNationalCuti.push({
+        date: cutiAfter,
+        name: `Cuti Bersama Idul Fitri ${hy} H (Estimasi)`,
+        shortLabel: "Cuti Lebaran",
+        category: "cuti",
+        marketingHint: `Perpanjangan libur keluarga Lebaran ${eidYear}.`,
+        isProjection: true,
+      });
+    }
+    if (mudikStart.startsWith(yrPrefix)) {
+      rawSeasonal.push({
+        date: mudikStart,
+        endDate: mudikEnd,
+        name: `Libur Sekolah & Mudik Lebaran ${eidYear} (Estimasi)`,
+        shortLabel: "Libur Lebaran",
+        category: "seasonal",
+        marketingHint: `Puncak wisata keluarga Lebaran ${eidYear}.`,
+        isProjection: true,
+      });
+    }
+    const idulAdha = hijriToIso(hy, 12, 10);
+    if (idulAdha.startsWith(yrPrefix)) {
+      rawNationalCuti.push({
+        date: idulAdha,
+        name: `Hari Raya Idul Adha ${hy} H (Estimasi)`,
+        shortLabel: "Idul Adha",
+        category: "national",
+        marketingHint: `Paket liburan keluarga & BBQ tepi pantai Idul Adha ${year}.`,
+        isProjection: true,
+      });
+    }
+  }
+
+  // Musim wisata & hari tematik tetap tahunan (bukan hari libur merah).
+  const midSchoolStart = thirdMondayOfJuneIso(year);
+  rawSeasonal.push(
+    {
+      date: `${year}-04-21`,
+      endDate: `${year}-04-21`,
+      name: `Hari Kartini ${year}`,
+      shortLabel: "Hari Kartini",
+      category: "seasonal",
+      marketingHint: `Promo tematik Hari Kartini untuk wellness D'Spa & dining keluarga.`,
+    },
+    {
+      date: midSchoolStart,
+      endDate: addIsoDays(midSchoolStart, 27),
+      name: `Libur Sekolah Tengah Tahun ${year}`,
+      shortLabel: "Libur Sekolah",
+      category: "seasonal",
+      marketingHint: `Musim liburan keluarga Jabodetabek-Banten ${year}; paket kids club & family suite.`,
+    },
+    {
+      date: `${year}-12-22`,
+      endDate: `${year}-12-22`,
+      name: `Hari Ibu ${year}`,
+      shortLabel: "Hari Ibu",
+      category: "seasonal",
+      marketingHint: `Paket spesial Hari Ibu untuk D'Spa & santap keluarga Sunset Grill.`,
+    },
+    {
+      date: `${year}-12-18`,
+      endDate: `${year + 1}-01-02`,
+      name: "Musim Nataru & Libur Sekolah Akhir Tahun",
+      shortLabel: "Musim Nataru",
+      category: "seasonal",
+      marketingHint: `Puncak tahunan ${year}: early bird kamar, Christmas Eve & NYE Gala.`,
+    },
+  );
+
+  const nationalCuti: IndonesiaCalendarEvent[] = rawNationalCuti.map((e, idx) => ({
+    id: `cal:dyn:${e.category}:${e.date}:${idx}`,
     date: e.date,
     endDate: e.endDate ?? e.date,
     name: e.name,
@@ -393,15 +641,49 @@ const ALL_NATIONAL_CUTI_LIST: IndonesiaCalendarEvent[] = NATIONAL_AND_CUTI_EVENT
     category: e.category,
     marketingHint: e.marketingHint,
     isProjection: e.isProjection,
-  };
-  const bucket = ALL_NATIONAL_CUTI_BY_DATE.get(e.date) ?? [];
-  bucket.push(ev);
-  ALL_NATIONAL_CUTI_BY_DATE.set(e.date, bucket);
-  return ev;
-});
+  }));
+  const seasonal: IndonesiaCalendarEvent[] = rawSeasonal.map((s, idx) => ({
+    id: `cal:dyn:seasonal:${s.date}:${idx}`,
+    ...s,
+  }));
+
+  const nationalCutiByDate = new Map<string, IndonesiaCalendarEvent[]>();
+  for (const ev of nationalCuti) {
+    const bucket = nationalCutiByDate.get(ev.date) ?? [];
+    bucket.push(ev);
+    nationalCutiByDate.set(ev.date, bucket);
+  }
+  return { nationalCuti, seasonal, nationalCutiByDate };
+}
+
+const YEAR_BUCKET_CACHE = new Map<number, YearCalendarBucket>();
+
+// Isi cache untuk tahun terkurasi 2026-2036 sekali di awal.
+for (let y = CURATED_MIN_YEAR; y <= CURATED_MAX_YEAR; y++) {
+  const prefix = `${y}-`;
+  const nationalCuti = ALL_NATIONAL_CUTI_LIST.filter((e) => e.date.startsWith(prefix));
+  const seasonal = SEASONAL_LIST.filter((e) => e.date.startsWith(prefix));
+  const nationalCutiByDate = new Map<string, IndonesiaCalendarEvent[]>();
+  for (const ev of nationalCuti) {
+    const list = nationalCutiByDate.get(ev.date) ?? [];
+    list.push(ev);
+    nationalCutiByDate.set(ev.date, list);
+  }
+  YEAR_BUCKET_CACHE.set(y, { nationalCuti, seasonal, nationalCutiByDate });
+}
+
+function getYearCalendarBucket(year: number): YearCalendarBucket {
+  const cached = YEAR_BUCKET_CACHE.get(year);
+  if (cached) return cached;
+  const generated = generateDynamicYearBucket(year);
+  YEAR_BUCKET_CACHE.set(year, generated);
+  return generated;
+}
 
 function isNationalOrCutiDay(iso: string): boolean {
-  return ALL_NATIONAL_CUTI_BY_DATE.has(iso);
+  const year = Number(iso.slice(0, 4));
+  if (!Number.isFinite(year)) return false;
+  return getYearCalendarBucket(year).nationalCutiByDate.has(iso);
 }
 
 function isOffDayExtended(iso: string): boolean {
@@ -410,19 +692,81 @@ function isOffDayExtended(iso: string): boolean {
   return isNationalOrCutiDay(iso);
 }
 
-/** True bila tanggal masuk blok hari libur beruntun minimal 3 hari (termasuk proyeksi 2028-2036). */
+const DAY_INFO_CACHE = new Map<string, IndonesiaDayCalendarInfo>();
+const LONG_WEEKEND_CACHE = new Map<string, boolean>();
+const MAX_DAY_CACHE_ENTRIES = 8_000;
+
+/** True bila tanggal masuk blok hari libur beruntun minimal 3 hari (berlaku untuk tahun mana pun termasuk 2037+). */
 export function isLongWeekendDay(iso: string): boolean {
-  if (!isOffDayExtended(iso)) return false;
-  let run = 1;
-  for (let k = 1; k <= 8 && isOffDayExtended(addIsoDays(iso, -k)); k++) run++;
-  for (let k = 1; k <= 8 && isOffDayExtended(addIsoDays(iso, k)); k++) run++;
-  return run >= 3;
+  const cached = LONG_WEEKEND_CACHE.get(iso);
+  if (cached !== undefined) return cached;
+  let result = false;
+  if (isOffDayExtended(iso)) {
+    let run = 1;
+    for (let k = 1; k <= 8 && isOffDayExtended(addIsoDays(iso, -k)); k++) run++;
+    for (let k = 1; k <= 8 && isOffDayExtended(addIsoDays(iso, k)); k++) run++;
+    result = run >= 3;
+  }
+  if (LONG_WEEKEND_CACHE.size >= MAX_DAY_CACHE_ENTRIES) LONG_WEEKEND_CACHE.clear();
+  LONG_WEEKEND_CACHE.set(iso, result);
+  return result;
 }
 
-const SEASONAL_LIST: IndonesiaCalendarEvent[] = SEASONAL_SPANS.map((s, idx) => ({
-  id: `cal:seasonal:${s.date}:${idx}`,
-  ...s,
-}));
+export interface IndonesiaDayCalendarInfo {
+  isNationalHoliday: boolean;
+  isCutiBersama: boolean;
+  holidayName: string | null;
+  isRamadan: boolean;
+  isSchoolHoliday: boolean;
+}
+
+/**
+ * Ringkasan kalender harian cepat untuk fitur musiman & prediksi revenue pada tahun mana pun (2026..2040+).
+ */
+export function getIndonesiaDayCalendarInfo(iso: string): IndonesiaDayCalendarInfo {
+  const cached = DAY_INFO_CACHE.get(iso);
+  if (cached) return cached;
+  const year = Number(iso.slice(0, 4));
+  if (!Number.isFinite(year)) {
+    return {
+      isNationalHoliday: false,
+      isCutiBersama: false,
+      holidayName: null,
+      isRamadan: false,
+      isSchoolHoliday: false,
+    };
+  }
+  const bucket = getYearCalendarBucket(year);
+  const dayHolidays = bucket.nationalCutiByDate.get(iso) ?? [];
+  const nationalEv = dayHolidays.find((e) => e.category === "national") ?? null;
+  const cutiEv = dayHolidays.find((e) => e.category === "cuti") ?? null;
+
+  // Periksa musim dari tahun berjalan dan tahun sebelumnya (untuk rentang Nataru/Ramadhan yang melintasi Des->Jan).
+  const prevBucket = getYearCalendarBucket(year - 1);
+  let isRamadan = false;
+  let isSchoolHoliday = iso >= "2026-01-01" && iso <= "2026-01-04";
+  for (const ev of prevBucket.seasonal) {
+    if (iso < ev.date || iso > ev.endDate) continue;
+    if (/ramadhan/i.test(ev.name)) isRamadan = true;
+    if (/libur sekolah|libur lebaran|nataru/i.test(ev.name)) isSchoolHoliday = true;
+  }
+  for (const ev of bucket.seasonal) {
+    if (iso < ev.date || iso > ev.endDate) continue;
+    if (/ramadhan/i.test(ev.name)) isRamadan = true;
+    if (/libur sekolah|libur lebaran|nataru/i.test(ev.name)) isSchoolHoliday = true;
+  }
+
+  const info: IndonesiaDayCalendarInfo = {
+    isNationalHoliday: nationalEv !== null,
+    isCutiBersama: cutiEv !== null,
+    holidayName: nationalEv?.name ?? cutiEv?.name ?? null,
+    isRamadan,
+    isSchoolHoliday,
+  };
+  if (DAY_INFO_CACHE.size >= MAX_DAY_CACHE_ENTRIES) DAY_INFO_CACHE.clear();
+  DAY_INFO_CACHE.set(iso, info);
+  return info;
+}
 
 const CATEGORY_PRIORITY: Record<IndonesiaCalendarCategory, number> = {
   national: 0,
@@ -432,23 +776,51 @@ const CATEGORY_PRIORITY: Record<IndonesiaCalendarCategory, number> = {
 
 /**
  * Mengambil seluruh peristiwa kalender Indonesia (Libur Nasional, Cuti Bersama, dan Musim Wisata)
- * yang bersinggungan dengan rentang `[fromIso, toIso]`.
+ * yang bersinggungan dengan rentang `[fromIso, toIso]` untuk tahun mana pun (termasuk 2037+).
  */
 export function getIndonesiaCalendarEvents(
   fromIso: string,
   toIso: string,
   enabledCategories?: ReadonlySet<IndonesiaCalendarCategory>,
 ): IndonesiaCalendarEvent[] {
-  const combined = [...ALL_NATIONAL_CUTI_LIST, ...SEASONAL_LIST];
-  return combined
-    .filter((ev) => {
-      if (enabledCategories && !enabledCategories.has(ev.category)) return false;
-      return ev.endDate >= fromIso && ev.date <= toIso;
-    })
-    .sort((a, b) => {
-      if (a.date !== b.date) return a.date < b.date ? -1 : 1;
-      return CATEGORY_PRIORITY[a.category] - CATEGORY_PRIORITY[b.category];
-    });
+  const startYear = Number(fromIso.slice(0, 4));
+  const endYear = Number(toIso.slice(0, 4));
+  if (!Number.isFinite(startYear) || !Number.isFinite(endYear) || endYear < startYear) return [];
+
+  const combined: IndonesiaCalendarEvent[] = [];
+  const seenIds = new Set<string>();
+  const includeNationalOrCuti =
+    !enabledCategories || enabledCategories.has("national") || enabledCategories.has("cuti");
+  const includeSeasonal = !enabledCategories || enabledCategories.has("seasonal");
+
+  // Mulai dari startYear - 1 agar rentang lintas tahun (Nataru/Ramadhan Des->Jan) ikut tercakup.
+  for (let y = startYear - 1; y <= endYear; y++) {
+    const bucket = getYearCalendarBucket(y);
+    if (includeNationalOrCuti) {
+      for (const ev of bucket.nationalCuti) {
+        if (seenIds.has(ev.id)) continue;
+        if (enabledCategories && !enabledCategories.has(ev.category)) continue;
+        if (ev.endDate >= fromIso && ev.date <= toIso) {
+          seenIds.add(ev.id);
+          combined.push(ev);
+        }
+      }
+    }
+    if (includeSeasonal) {
+      for (const ev of bucket.seasonal) {
+        if (seenIds.has(ev.id)) continue;
+        if (ev.endDate >= fromIso && ev.date <= toIso) {
+          seenIds.add(ev.id);
+          combined.push(ev);
+        }
+      }
+    }
+  }
+
+  return combined.sort((a, b) => {
+    if (a.date !== b.date) return a.date < b.date ? -1 : 1;
+    return CATEGORY_PRIORITY[a.category] - CATEGORY_PRIORITY[b.category];
+  });
 }
 
 /**

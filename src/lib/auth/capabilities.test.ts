@@ -54,8 +54,8 @@ describe("capabilities: kontrol akses terpusat berbasis username", () => {
     expect(normalizeCapabilityUsername("gm")).toBe("gm");
     expect(normalizeCapabilityUsername("GM")).toBe("gm");
     expect(normalizeCapabilityUsername("gm@sanghyang-analytics.local")).toBe("gm");
-    expect(normalizeCapabilityUsername("Owner")).toBe("owner");
-    expect(normalizeCapabilityUsername("owner@sanghyang-analytics.local")).toBe("owner");
+    expect(normalizeCapabilityUsername("Direksi")).toBe("direksi");
+    expect(normalizeCapabilityUsername("direksi@sanghyang-analytics.local")).toBe("direksi");
     expect(normalizeCapabilityUsername("gm@gmail.com")).toBe("gm@gmail.com");
     expect(normalizeCapabilityUsername("demon@gmail.com")).toBe("demon");
     expect(normalizeCapabilityUsername("farras@gmail.com")).toBe("farras@gmail.com");
@@ -280,7 +280,7 @@ describe("capabilities: kontrol akses terpusat berbasis username", () => {
     expect(defaultHomePathForUser("trian")).toBe("/");
   });
 
-  it("menetapkan gm sebagai akun baca-saja penuh dengan Dashboard standar identik awi (Ringkasan/Revenue/Purchase/Inventory + Unduh laporan, tanpa Forecast/Marked PDF) dan owner/direksi khusus Dashboard P&L + Pengaturan", () => {
+  it("menetapkan gm sebagai akun baca-saja penuh dengan Dashboard standar identik awi (Ringkasan/Revenue/Purchase/Inventory + Unduh laporan, tanpa Forecast/Marked PDF) dan direksi sebagai satu-satunya akun Direksi khusus Dashboard P&L + Pengaturan", () => {
     const gmInputs = ["gm", "GM", "  Gm ", "gm@sanghyang-analytics.local", "GM@SANGHYANG-ANALYTICS.LOCAL"];
 
     for (const raw of gmInputs) {
@@ -358,15 +358,12 @@ describe("capabilities: kontrol akses terpusat berbasis username", () => {
       }
     }
 
-    const direksiInputs: Array<{ raw: string; expected: "owner" | "direksi" }> = [
-      { raw: "owner", expected: "owner" },
-      { raw: "Owner", expected: "owner" },
-      { raw: "  OWNER ", expected: "owner" },
-      { raw: "owner@sanghyang-analytics.local", expected: "owner" },
-      { raw: "OWNER@SANGHYANG-ANALYTICS.LOCAL", expected: "owner" },
+    const direksiInputs: Array<{ raw: string; expected: "direksi" }> = [
       { raw: "direksi", expected: "direksi" },
       { raw: "Direksi", expected: "direksi" },
+      { raw: "  DIREKSI ", expected: "direksi" },
       { raw: "direksi@sanghyang-analytics.local", expected: "direksi" },
+      { raw: "DIREKSI@SANGHYANG-ANALYTICS.LOCAL", expected: "direksi" },
     ];
 
     for (const { raw, expected } of direksiInputs) {
@@ -452,8 +449,8 @@ describe("capabilities: kontrol akses terpusat berbasis username", () => {
       }
     }
 
-    // Email eksternal gm/owner tidak diperlakukan sebagai akun baca-saja atau dashboardOnly aplikasi
-    for (const external of ["gm@gmail.com", "owner@evil.com", "direksi@gmail.com"]) {
+    // Email eksternal gm/direksi tidak diperlakukan sebagai akun baca-saja atau dashboardOnly aplikasi
+    for (const external of ["gm@gmail.com", "direksi@gmail.com", "direksi@evil.com"]) {
       expect(isReadOnlyUser(external), external).toBe(false);
       expect(isDashboardOnlyUser(external), external).toBe(false);
       expect(canAccessRestrictedMarketing(external), external).toBe(false);
@@ -461,7 +458,7 @@ describe("capabilities: kontrol akses terpusat berbasis username", () => {
     }
 
     // Override DASHBOARD_ONLY_USERNAMES lewat env
-    const dashOnlyEnv = { DASHBOARD_ONLY_USERNAMES: "owner,direksi,komisaris" };
+    const dashOnlyEnv = { DASHBOARD_ONLY_USERNAMES: "direksi,komisaris" };
     expect(isDashboardOnlyUser("komisaris", dashOnlyEnv)).toBe(true);
     expect(isReadOnlyUser("komisaris", dashOnlyEnv)).toBe(true);
     expect(canExportMarkedVhpReport("komisaris", dashOnlyEnv)).toBe(true);
@@ -493,16 +490,19 @@ describe("capabilities: kontrol akses terpusat berbasis username", () => {
       expect(isExecutivePnlUser(regular), regular).toBe(false);
       expect(canMutateAppData(regular), regular).toBe(true);
     }
-    for (const roUser of ["gm", "owner", "direksi", "gm@sanghyang-analytics.local", "owner@sanghyang-analytics.local"]) {
+    for (const roUser of ["gm", "direksi", "gm@sanghyang-analytics.local", "direksi@sanghyang-analytics.local"]) {
       expect(isReadOnlyUser(roUser), roUser).toBe(true);
     }
-    for (const execUser of ["owner", "direksi", "owner@sanghyang-analytics.local", "direksi@sanghyang-analytics.local"]) {
+    for (const execUser of ["direksi", "direksi@sanghyang-analytics.local"]) {
       expect(isExecutivePnlUser(execUser), execUser).toBe(true);
     }
     expect(isExecutivePnlUser("gm")).toBe(false);
+    expect(isExecutivePnlUser("owner")).toBe(false);
+    expect(isReadOnlyUser("owner")).toBe(false);
+    expect(isDashboardOnlyUser("owner")).toBe(false);
     expect(formatDisplayUsername("gm")).toBe("GM");
-    expect(formatDisplayUsername("owner")).toBe("Direksi");
     expect(formatDisplayUsername("direksi")).toBe("Direksi");
+    expect(formatDisplayUsername("owner")).toBe("owner");
     expect(formatDisplayUsername("farras")).toBe("farras");
     for (const empty of ["", "   ", null, undefined]) {
       expect(isReadOnlyUser(empty), String(empty)).toBe(false);
@@ -514,7 +514,7 @@ describe("capabilities: kontrol akses terpusat berbasis username", () => {
     }
 
     // Override READ_ONLY_USERNAMES lewat env selalu mendominasi hak mutasi/Forecast/Pengaturan
-    const readOnlyOverrideEnv = { READ_ONLY_USERNAMES: "gm,owner,farras" };
+    const readOnlyOverrideEnv = { READ_ONLY_USERNAMES: "gm,direksi,farras" };
     expect(isReadOnlyUser("farras", readOnlyOverrideEnv)).toBe(true);
     expect(isDashboardOnlyUser("farras", readOnlyOverrideEnv)).toBe(false);
     expect(canMutateAppData("farras", readOnlyOverrideEnv)).toBe(false);
@@ -698,13 +698,13 @@ describe("permintaan WO untuk semua akun kecuali baca-saja (pemilik, 10 Des 2026
     }
   });
 
-  it("tetap menutup formulir WO bagi gm, owner, dan direksi; membuka Riwayat WO baca-saja khusus gm", () => {
+  it("tetap menutup formulir WO bagi gm dan direksi; membuka Riwayat WO baca-saja khusus gm", () => {
     for (const id of ["gm", "GM", "gm@sanghyang-analytics.local"]) {
       expect(isReadOnlyUser(id), id).toBe(true);
       expect(isPathAllowedForUser(id, "/engineering/baru"), id).toBe(false);
       expect(isPathAllowedForUser(id, "/engineering/saya"), id).toBe(true);
     }
-    for (const id of ["owner", "direksi", "direksi@sanghyang-analytics.local"]) {
+    for (const id of ["direksi", "Direksi", "direksi@sanghyang-analytics.local"]) {
       expect(isReadOnlyUser(id), id).toBe(true);
       expect(isPathAllowedForUser(id, "/engineering/baru"), id).toBe(false);
       expect(isPathAllowedForUser(id, "/engineering/saya"), id).toBe(false);
@@ -763,7 +763,7 @@ describe("visibilitas WO sedivisi dan pemantauan penuh Pak Trian + GM (pemilik, 
     expect(canViewRequesterWorkOrder("awi", "trian")).toBe(false);
 
     // Akun tanpa hak WO / dashboardOnly / kosong
-    for (const blocked of ["fadil", "owner", "direksi", "gm", "", null, undefined]) {
+    for (const blocked of ["fadil", "direksi", "gm", "", null, undefined]) {
       expect(canViewRequesterWorkOrder(blocked, "gita"), String(blocked)).toBe(false);
     }
     expect(canViewRequesterWorkOrder("gita", "")).toBe(false);
@@ -773,7 +773,7 @@ describe("visibilitas WO sedivisi dan pemantauan penuh Pak Trian + GM (pemilik, 
     for (const viewer of ["trian", "Trian", "trian@sanghyang-analytics.local", "gm", "GM", "demon", "farras"]) {
       expect(canViewAllWorkOrders(viewer), viewer).toBe(true);
     }
-    for (const nonViewer of ["awi", "hera", "amy", "kukuh", "Kukuh", "kukuh@sanghyang-analytics.local", "farhan", "devita", "gita", "dian", "rahadika", "fadil", "owner", "direksi", "staf_baru", "", null, undefined]) {
+    for (const nonViewer of ["awi", "hera", "amy", "kukuh", "Kukuh", "kukuh@sanghyang-analytics.local", "farhan", "devita", "gita", "dian", "rahadika", "fadil", "direksi", "staf_baru", "", null, undefined]) {
       expect(canViewAllWorkOrders(nonViewer), String(nonViewer)).toBe(false);
     }
   });
@@ -782,7 +782,7 @@ describe("visibilitas WO sedivisi dan pemantauan penuh Pak Trian + GM (pemilik, 
     for (const viewer of ["trian", "awi", "gm", "GM", "hera", "Hera", "demon", "farras"]) {
       expect(canViewAllMaterialRequests(viewer), viewer).toBe(true);
     }
-    for (const nonViewer of ["amy", "Amy", "amy@sanghyang-analytics.local", "kukuh", "Kukuh", "kukuh@sanghyang-analytics.local", "gita", "dian", "vino", "farhan", "devita", "fadil", "owner", "direksi", "staf_baru", "", null, undefined]) {
+    for (const nonViewer of ["amy", "Amy", "amy@sanghyang-analytics.local", "kukuh", "Kukuh", "kukuh@sanghyang-analytics.local", "gita", "dian", "vino", "farhan", "devita", "fadil", "direksi", "staf_baru", "", null, undefined]) {
       expect(canViewAllMaterialRequests(nonViewer), String(nonViewer)).toBe(false);
     }
   });
@@ -824,9 +824,9 @@ describe("peta akses staf yang disetujui pemilik (11 Des 2026)", () => {
       devita: "engineering",
       ...Object.fromEntries(Object.keys(DEPARTMENT_STORES).map((u) => [u, "department"])),
       gm: "read_only",
-      owner: "read_only",
       direksi: "read_only",
     });
+    expect(STAFF_ACCESS.has("owner")).toBe(false);
   });
 
   it("memberi awi dan trian semua fitur dan semua gudang termasuk DML, tanpa Pengaturan admin dan tanpa Forecast", () => {
@@ -919,7 +919,8 @@ describe("peta akses staf yang disetujui pemilik (11 Des 2026)", () => {
     expect(formatDisplayUsername("meli")).toBe("Meli Indriani");
     expect(formatDisplayUsername(" Meli ")).toBe("Meli Indriani");
     expect(formatDisplayUsername("gm")).toBe("GM");
-    expect(formatDisplayUsername("owner")).toBe("Direksi");
+    expect(formatDisplayUsername("direksi")).toBe("Direksi");
+    expect(formatDisplayUsername("owner")).toBe("owner");
     expect(formatDisplayUsername("gita")).toBe("gita");
   });
 
@@ -952,10 +953,10 @@ describe("peta akses staf yang disetujui pemilik (11 Des 2026)", () => {
   });
 
   it("membuka /pengaturan (ubah password sendiri) bagi setiap akun yang masuk, termasuk GM, Direksi, amy, Engineering, dan departemen", () => {
-    for (const id of ["farras", "demon", "awi", "trian", "hera", "amy", "fadil", "farhan", "devita", "gita", "fela", "gm", "owner", "direksi", "staf_baru"]) {
+    for (const id of ["farras", "demon", "awi", "trian", "hera", "amy", "fadil", "farhan", "devita", "gita", "fela", "gm", "direksi", "staf_baru"]) {
       expect(isPathAllowedForUser(id, "/pengaturan"), id).toBe(true);
     }
-    for (const id of ["owner", "direksi", "amy", "gita", "farhan"]) {
+    for (const id of ["direksi", "amy", "gita", "farhan"]) {
       expect(isPathAllowedForUser(id, "/pengaturanx"), id).toBe(false);
     }
   });
@@ -964,7 +965,7 @@ describe("peta akses staf yang disetujui pemilik (11 Des 2026)", () => {
     expect(canAccessSettings("farras")).toBe(true);
     expect(canAccessSettings("demon")).toBe(true);
     expect(canAccessSettings("staf_baru")).toBe(true);
-    for (const id of ["awi", "trian", "hera", "amy", "fadil", "farhan", "devita", "gita", "gm", "owner", "direksi"]) {
+    for (const id of ["awi", "trian", "hera", "amy", "fadil", "farhan", "devita", "gita", "gm", "direksi"]) {
       expect(canAccessSettings(id), id).toBe(false);
     }
   });
@@ -1138,6 +1139,81 @@ describe("peta akses staf yang disetujui pemilik (11 Des 2026)", () => {
       expect(isPathAllowedForUser(id, "/pantauan-harian"), id).toBe(false);
     }
   });
+
+  it("tidak lagi mencantumkan akun owner pada STAFF_ACCESS maupun hak khusus Direksi (dimigrasikan ke direksi, 0141) dan bersifat fail-closed untuk akun pensiun, email eksternal, dan UUID", () => {
+    expect(STAFF_ACCESS.has("owner")).toBe(false);
+    expect(STAFF_ACCESS.has("kukuh")).toBe(false);
+    expect(STAFF_ACCESS.has("direksi")).toBe(true);
+
+    const failClosedIds = [
+      "owner",
+      "  Owner ",
+      "owner@sanghyang-analytics.local",
+      "OWNER@SANGHYANG-ANALYTICS.LOCAL",
+      "kukuh",
+      "kukuh@sanghyang-analytics.local",
+      "attacker@gmail.com",
+      "gm@gmail.com",
+      "direksi@evil.com",
+      "11111111-1111-4111-8111-111111111111",
+      "AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA",
+    ];
+
+    for (const id of failClosedIds) {
+      const caps = getUserCapabilities(id);
+      expect(caps, id).toEqual({
+        username: "",
+        isReadOnly: false,
+        isExecutivePnlDashboard: false,
+        dashboardOnly: false,
+        canMutate: false,
+        canAccessSettings: false,
+        canAccessRestrictedMarketing: false,
+        canViewForecast: false,
+        dataSheetsOnly: false,
+        strictDataSheetsOnly: false,
+        canEditDataSheets: false,
+        allowedDataSheetTabs: [],
+        defaultHomePath: "/",
+        accessTier: null,
+        canViewDashboard: false,
+        canViewDailyMonitor: false,
+        canAccessDailyInventory: false,
+        canRequestWo: false,
+        canViewMarketingSchedule: false,
+        canEditMarketingSchedule: false,
+      });
+      expect(isExecutivePnlUser(id), id).toBe(false);
+      expect(isDashboardOnlyUser(id), id).toBe(false);
+      expect(isReadOnlyUser(id), id).toBe(false);
+      expect(canAccessSettings(id), id).toBe(false);
+      expect(canMutateAppData(id), id).toBe(false);
+      expect(canEditDataSheets(id), id).toBe(false);
+      expect(canPullDataSheets(id, {}), id).toBe(false);
+      expect(canTriggerUnifiedSync(id, {}), id).toBe(false);
+      expect(canRequestWorkOrder(id), id).toBe(false);
+      expect(canViewMarketingSchedule(id), id).toBe(false);
+      expect(canEditMarketingSchedule(id), id).toBe(false);
+      expect(canExportMarkedVhpReport(id), id).toBe(false);
+      expect(canAccessDataSheetTab(id, "hk"), id).toBe(false);
+      expect(canAccessDml(id), id).toBe(false);
+      for (const path of [
+        "/",
+        "/data-sheets",
+        "/pengaturan",
+        "/marketing",
+        "/jadwal-marketing",
+        "/pantauan-harian",
+        "/engineering/baru",
+        "/api/dashboard/export-vhp-pdf",
+        "/api/market-intelligence/summary",
+        "/api/sync/all",
+      ]) {
+        expect(isPathAllowedForUser(id, path), `${id} BLOCK ${path}`).toBe(false);
+      }
+    }
+    expect(formatDisplayUsername("owner")).not.toBe("Direksi");
+  });
 });
 
 describe("canPullDataSheets (tombol Tarik Data Sekarang untuk semua akun Daily Inventory)", () => {
@@ -1148,7 +1224,7 @@ describe("canPullDataSheets (tombol Tarik Data Sekarang untuk semua akun Daily I
   });
 
   it("tertutup bagi akun baca-saja, akun tanpa gudang, dan sesi kosong", () => {
-    for (const username of ["gm", "owner", "direksi", "fadil", "", null]) {
+    for (const username of ["gm", "direksi", "fadil", "", null]) {
       expect(canPullDataSheets(username, {}), String(username)).toBe(false);
     }
   });
@@ -1158,7 +1234,6 @@ describe("canPullDataSheets (tombol Tarik Data Sekarang untuk semua akun Daily I
     expect(isPathAllowedForUser("ridwan", "/api/data-sheets/vhp-sync")).toBe(true);
     expect(isPathAllowedForUser("ajo", "/api/data-sheets/admin-export")).toBe(false);
     expect(isPathAllowedForUser("fadil", "/api/data-sheets/vhp-sync")).toBe(false);
-    expect(isPathAllowedForUser("owner", "/api/data-sheets/vhp-sync")).toBe(false);
     expect(isPathAllowedForUser("direksi", "/api/data-sheets/vhp-sync")).toBe(false);
   });
 });
@@ -1170,8 +1245,8 @@ describe("canManageDeptMaterialRequest (tombol lanjutan Sudah di-ACC & Barang da
     }
   });
 
-  it("tertutup bagi akun baca-saja, Direksi, amy (khusus Daily Inventory), akun dihapus (kukuh), Marketing, Engineering, staf departemen, dan sesi kosong", () => {
-    for (const username of ["gm", "owner", "direksi", "amy", "kukuh", "fadil", "farhan", "devita", "meli", "gita", "yudi", "fo", "staf_baru", "", null]) {
+  it("tertutup bagi akun baca-saja, Direksi, amy (khusus Daily Inventory), akun dihapus (kukuh/owner), Marketing, Engineering, staf departemen, dan sesi kosong", () => {
+    for (const username of ["gm", "direksi", "amy", "kukuh", "owner", "fadil", "farhan", "devita", "meli", "gita", "yudi", "fo", "staf_baru", "", null]) {
       expect(canManageDeptMaterialRequest(username), String(username)).toBe(false);
     }
   });
@@ -1244,10 +1319,8 @@ describe("akses Jadwal Marketing Gantt Chart (canViewMarketingSchedule & canEdit
     expect(isReadOnlyAllowedPostPath(`${MARKETING_SCHEDULE_API_PREFIX}/sync-social`)).toBe(false);
   });
 
-  it("menutup total Jadwal Marketing (halaman dan API) bagi Direksi (owner/direksi), amy (khusus Daily Inventory), serta sesi kosong (fail-closed)", () => {
+  it("menutup total Jadwal Marketing (halaman dan API) bagi Direksi (direksi), amy (khusus Daily Inventory), serta sesi kosong (fail-closed)", () => {
     for (const id of [
-      "owner",
-      "owner@sanghyang-analytics.local",
       "direksi",
       "direksi@sanghyang-analytics.local",
       "amy",
@@ -1280,9 +1353,9 @@ describe("akses Jadwal Marketing Gantt Chart (canViewMarketingSchedule & canEdit
     }
 
     // Hormati override env DASHBOARD_ONLY_USERNAMES & READ_ONLY_USERNAMES
-    expect(canViewMarketingSchedule("komisaris", { DASHBOARD_ONLY_USERNAMES: "owner,direksi,komisaris" })).toBe(false);
-    expect(canEditMarketingSchedule("komisaris", { DASHBOARD_ONLY_USERNAMES: "owner,direksi,komisaris" })).toBe(false);
-    expect(canViewMarketingSchedule("farras", { READ_ONLY_USERNAMES: "gm,owner,farras" })).toBe(true);
-    expect(canEditMarketingSchedule("farras", { READ_ONLY_USERNAMES: "gm,owner,farras" })).toBe(false);
+    expect(canViewMarketingSchedule("komisaris", { DASHBOARD_ONLY_USERNAMES: "direksi,komisaris" })).toBe(false);
+    expect(canEditMarketingSchedule("komisaris", { DASHBOARD_ONLY_USERNAMES: "direksi,komisaris" })).toBe(false);
+    expect(canViewMarketingSchedule("farras", { READ_ONLY_USERNAMES: "gm,direksi,farras" })).toBe(true);
+    expect(canEditMarketingSchedule("farras", { READ_ONLY_USERNAMES: "gm,direksi,farras" })).toBe(false);
   });
 });

@@ -42,7 +42,7 @@ export interface StrategyViewProps {
   outletPromo?: OutletPromoAuditData;
   /** Agregat demografi tamu menginap Kamar & Resort dari VHP (baca-saja, sesuai rentang tanggal filter). */
   resortDemographics?: VhpResortDemographicsSummary;
-  /** True untuk akun baca-saja (gm/owner): menyembunyikan panel Buat Draf Konten dan tombol Buat promo. */
+  /** True untuk akun baca-saja (gm/direksi): menyembunyikan panel Buat Draf Konten dan tombol Buat promo. */
   readOnly?: boolean;
   /** Slot bilah tab Marketing (SnUnderlineTabs) agar posisinya seragam di bawah pemilih outlet & judul. */
   tabsSlot?: ReactNode;

@@ -160,6 +160,8 @@ export default async function EngineeringJobPage({ params }: { params: Promise<{
             actions={actions}
             stockItems={stockItems}
             stockMonthMode={stockMonthMode}
+            stockPendingAutoOpen={stockSnapshot?.pendingAutoOpen}
+            stockSourcePeriodMonth={stockSnapshot?.sourcePeriodMonth}
             today={today}
             username={me.username}
             mrPrep={mrPrep}

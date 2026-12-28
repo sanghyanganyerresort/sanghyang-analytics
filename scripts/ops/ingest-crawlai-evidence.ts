@@ -139,7 +139,7 @@ async function main() {
   if (retiredSkipped) console.log(`[Ingest] ${retiredSkipped} ulasan kompetitor non-aktif (${[...RETIRED_ENTITY_IDS].join(', ')}) dilewati.`);
 
   // Import validasi keaslian dari lib/market/ingest-crawlai-evidence
-  const { validateEvidenceRecord } = await import('@/lib/market/ingest-crawlai-evidence');
+  const { resolveEvidenceReviewDate, validateEvidenceRecord } = await import('@/lib/market/ingest-crawlai-evidence');
 
   for (const ev of rawJson.evidence) {
     if (RETIRED_ENTITY_IDS.has(ev.entity_id)) continue;
@@ -159,8 +159,8 @@ async function main() {
       continue;
     }
 
-    const reviewDate = ev.published_at ? new Date(ev.published_at) : new Date('2026-01-01T00:00:00Z');
-    const validDate = isNaN(reviewDate.getTime()) ? new Date('2026-01-01T00:00:00Z') : reviewDate;
+    const capturedAt = new Date();
+    const validDate = resolveEvidenceReviewDate(ev.published_at, capturedAt);
     const ratingDec = parseRating(ev.rating);
     const sentiment = parseSentiment(ev.sentiment);
     const source = ev.platform || 'Google Reviews';
@@ -184,7 +184,7 @@ async function main() {
           sentiment,
           themes,
           sourceUrl: ev.url,
-          capturedAt: new Date(),
+          capturedAt,
         },
         create: {
           competitorId: compId,
@@ -197,7 +197,7 @@ async function main() {
           text: ev.text,
           sentiment,
           themes,
-          capturedAt: new Date(),
+          capturedAt,
           version: 1,
         },
       });

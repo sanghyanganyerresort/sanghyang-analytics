@@ -518,8 +518,8 @@ describe("RBAC server guards & API terbatas (Marketing penuh: farras/demon/fadil
       error: READ_ONLY_FORBIDDEN_MESSAGE,
     });
 
-    // Direksi (owner / direksi): dashboard-only, akses baca & mutasi Marketing terbatas ditolak 403
-    for (const restrictedUser of ["owner", "direksi", "amy"]) {
+    // Direksi (direksi) & amy: dashboard-only / strictDataSheetsOnly, akses baca & mutasi Marketing terbatas ditolak 403
+    for (const restrictedUser of ["direksi", "amy"]) {
       setUser(restrictedUser, "admin");
       expect((await fullMarketingAccess())?.status, `read fullMarketing ${restrictedUser}`).toBe(403);
       expect((await requireFullMarketingApiAccess())?.status, `read api fullMarketing ${restrictedUser}`).toBe(403);
@@ -553,7 +553,7 @@ describe("RBAC server guards & API terbatas (Marketing penuh: farras/demon/fadil
     }
   });
 
-  it("seluruh 10 API mutasi Marketing menolak gm (READ_ONLY) & owner (403) dan GET scraping/refresh tidak memicu revalidasi untuk gm", async () => {
+  it("seluruh 10 API mutasi Marketing menolak gm (READ_ONLY) & direksi (403) dan GET scraping/refresh tidak memicu revalidasi untuk gm", async () => {
     const scrapingHandlers = createAdminScrapingHandlers();
     const extDownload = createExtensionDownloadGet();
     const compHandlers = createCompetitorsHandlers();
@@ -566,7 +566,7 @@ describe("RBAC server guards & API terbatas (Marketing penuh: farras/demon/fadil
     const refreshHandlers = createRefreshHandlers();
     const miHandlers = createMarketIntelligenceHandlers();
 
-    for (const readOnlyUser of ["gm", "owner"]) {
+    for (const readOnlyUser of ["gm", "direksi"]) {
       setUser(readOnlyUser, "admin");
       const allowedErrors = new Set([READ_ONLY_FORBIDDEN_MESSAGE, RESTRICTED_FEATURE_FORBIDDEN_MESSAGE]);
 
@@ -687,18 +687,18 @@ describe("RBAC server guards & API terbatas (Marketing penuh: farras/demon/fadil
           `${readOnlyUser} pending revalidation tidak boleh dikonsumsi akun read-only`,
         ).toBe(true);
       } else {
-        // Direksi (owner): GET /api/admin/scraping?lite=1 ditolak 403 karena fullMarketingAccess menolak dashboard-only
-        const ownerLiteRes = await scrapingHandlers.GET(new Request("http://localhost:3001/api/admin/scraping?lite=1"));
-        expect(ownerLiteRes.status, "owner scraping GET lite").toBe(403);
+        // Direksi (direksi): GET /api/admin/scraping?lite=1 ditolak 403 karena fullMarketingAccess menolak dashboard-only
+        const direksiLiteRes = await scrapingHandlers.GET(new Request("http://localhost:3001/api/admin/scraping?lite=1"));
+        expect(direksiLiteRes.status, "direksi scraping GET lite").toBe(403);
       }
     }
   });
 
-  it("seluruh 11 berkas Server Actions mutasi menolak gm/owner meskipun role admin", async () => {
+  it("seluruh 11 berkas Server Actions mutasi menolak gm/direksi meskipun role admin", async () => {
     const jobId = "11111111-1111-4111-8111-111111111111";
     const mrId = "22222222-2222-4222-8222-222222222222";
 
-    for (const readOnlyUser of ["gm", "owner"]) {
+    for (const readOnlyUser of ["gm", "direksi"]) {
       setUser(readOnlyUser, "admin");
 
       // 1. dml-web.ts (4 aksi)
@@ -925,8 +925,8 @@ describe("MarketingPage & Views RBAC: tab terbatas terbuka untuk farras/demon/fa
     ).rejects.toThrow("NEXT_REDIRECT:/data-sheets");
     expect(runtime.redirects).toEqual(["/data-sheets"]);
 
-    // Akun khusus Dashboard (Direksi: owner / direksi) langsung dialihkan ke / bahkan di tab Marketing ringkasan
-    for (const direksiUser of ["owner", "direksi"]) {
+    // Akun khusus Dashboard (Direksi: direksi) langsung dialihkan ke / bahkan di tab Marketing ringkasan
+    for (const direksiUser of ["direksi"]) {
       setUser(direksiUser, "admin");
       runtime.redirects = [];
       await expect(

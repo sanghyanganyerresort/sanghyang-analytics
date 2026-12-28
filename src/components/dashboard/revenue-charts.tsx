@@ -19,6 +19,10 @@ const DOWN = "#c62f1d";
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des"];
 const monthName = (m: string) => `${MONTHS[Number(m.slice(5, 7)) - 1]} ${m.slice(2, 4)}`;
 const dayMonth = (iso: string) => `${Number(iso.slice(8, 10))} ${MONTHS[Number(iso.slice(5, 7)) - 1]}`;
+const weekRangeLabel = (start: string, end: string) =>
+  start.slice(0, 4) !== end.slice(0, 4)
+    ? `${dayMonth(start)} ${start.slice(0, 4)}–${dayMonth(end)} ${end.slice(0, 4)}`
+    : `${dayMonth(start)}–${dayMonth(end)}`;
 
 interface Bar {
   key: string;
@@ -132,9 +136,13 @@ export function RevenueTrend({ charts, outlets }: { charts: RevenueCharts; outle
   const months = useMemo(() => monthlySeries(charts, outlet), [charts, outlet]);
   const weeks = useMemo(() => weeklySeries(charts, outlet), [charts, outlet]);
   const lastMonth = charts.lastDay?.slice(0, 7);
-  const monthBars: Bar[] = months.map((m, i) => {
+  const visibleMonths = useMemo(
+    () => (lastMonth ? months.filter((m) => m.month <= lastMonth) : months),
+    [months, lastMonth],
+  );
+  const monthBars: Bar[] = visibleMonths.map((m, i) => {
     const partial = m.month === lastMonth && charts.lastDay !== null && Number(charts.lastDay.slice(8, 10)) < new Date(Date.UTC(Number(m.month.slice(0, 4)), Number(m.month.slice(5, 7)), 0)).getUTCDate();
-    const prev = i > 0 ? months[i - 1].revenue : null;
+    const prev = i > 0 ? visibleMonths[i - 1].revenue : null;
     const changePct = prev ? ((m.revenue - prev) / Math.abs(prev)) * 100 : null;
     return {
       key: m.month,
@@ -144,18 +152,21 @@ export function RevenueTrend({ charts, outlets }: { charts: RevenueCharts; outle
       detail: `${monthName(m.month)}${partial ? ` (s.d. ${dayMonth(charts.lastDay!)}, belum lengkap)` : ""}: ${formatRp(m.revenue)}${partial ? "" : changeText(changePct, "bulan")}`,
     };
   });
+  const firstDay = charts.firstDay ?? charts.days[0]?.date ?? null;
   const weekBars: Bar[] = (allWeeks ? weeks : weeks.slice(-13)).map((w) => {
-    // An open week says how many of its days have data, e.g. "baru 2 dari 7 hari (s.d. 17 Nov)".
+    // An open or start-truncated week says how many of its days have data, e.g. "baru 2 dari 7 hari (s.d. 17 Nov)".
+    const first = firstDay && firstDay > w.start ? firstDay : w.start;
     const last = charts.lastDay && charts.lastDay < w.end ? charts.lastDay : w.end;
-    const daysIn = Math.round((Date.parse(last) - Date.parse(w.start)) / 86_400_000) + 1;
+    const daysIn = Math.max(0, Math.round((Date.parse(last) - Date.parse(first)) / 86_400_000) + 1);
+    const partialWindow = first > w.start ? `${dayMonth(first)}–${dayMonth(last)}` : `s.d. ${dayMonth(last)}`;
     return {
       key: w.start,
       label: dayMonth(w.start),
       group: monthName(w.start.slice(0, 7)),
       value: w.revenue,
       color: changeColor(w.changePct, w.complete),
-      detail: `${dayMonth(w.start)}–${dayMonth(w.end)}: ${formatRp(w.revenue)}${
-        w.complete ? changeText(w.changePct, "minggu") : ` · baru ${daysIn} dari 7 hari ada data (s.d. ${dayMonth(last)}), belum bisa dibandingkan`
+      detail: `${weekRangeLabel(w.start, w.end)}: ${formatRp(w.revenue)}${
+        w.complete ? changeText(w.changePct, "minggu") : ` · baru ${daysIn} dari 7 hari ada data (${partialWindow}), belum bisa dibandingkan`
       }`,
     };
   });

@@ -872,11 +872,17 @@ export interface VhpInventoryAuditAlertRow {
 export interface VhpInventoryAuditAlertsResult {
   schemaReady: boolean;
   periodMonth: string;
+  /** Bulan audit sumber yang benar-benar dibaca; berbeda dari `periodMonth` saat bulan berjalan belum diaudit VHP (mis. tgl 1–8 awal bulan sebelum Close Inventory selesai). */
+  effectivePeriodMonth?: string | null;
   alerts: VhpInventoryAuditAlertRow[];
 }
 
 /**
  * Membaca hasil Audit Malam Stok vs VHP (`vhp_inventory_audit_alerts`) dengan penyaringan hak akses divisi.
+ * Bila `periodMonth` yang diminta belum pernah diaudit oleh `inventory-audit` (mis. tgl 1–8 Jan sebelum
+ * tutup buku Des selesai), fungsi otomatis meneruskan hasil dari bulan teraudit terakhir sebelumnya
+ * (`max(period_month) < periodMonth`, selaras dengan backend `loadObsoleteRecipeIngredientKeysTx`)
+ * sambil menyertakan `effectivePeriodMonth` agar UI transparan menampilkan bulan acuan sumbernya.
  * Fail-open ke `schemaReady: false, alerts: []` bila migrasi 0117 belum diterapkan.
  */
 export const getVhpInventoryAuditAlerts = cache(
@@ -892,93 +898,222 @@ export const getVhpInventoryAuditAlerts = cache(
     const allowedSorted = [...new Set(params.allowedStores)].sort();
     const allowedSet = new Set(allowedSorted);
     if (allowedSorted.length === 0 && !params.includeGlobal) {
-      return { schemaReady: true, periodMonth: params.periodMonth, alerts: [] };
+      return {
+        schemaReady: true,
+        periodMonth: params.periodMonth,
+        effectivePeriodMonth: params.periodMonth,
+        alerts: [],
+      };
     }
 
     return withPropertySupabaseCache({
       propertyId,
       keyParts: [
-        "vhp-inventory-audit-alerts",
+        "vhp-inventory-audit-alerts-v2",
         params.periodMonth,
         params.includeGlobal ? "global" : "store-only",
         params.category ?? "all",
         allowedSorted.join(","),
       ],
-      tags: [CACHE_TAGS.sheets(propertyId)],
+      tags: [CACHE_TAGS.sheets(propertyId), CACHE_TAGS.vhpSyncState(propertyId)],
       revalidate: CACHE_TTL.sheets,
       query: async (supabase) => {
-        const paged = await fetchPagedMaybeMissing<Record<string, unknown>>(
-          "Audit malam stok vs VHP",
-          (from, to) => {
-            let q = supabase
-              .from("vhp_inventory_audit_alerts")
-              .select(
-                "id, audit_date, period_month, store, category, severity, item_code, item_name, sheet_qty, vhp_qty, delta_qty, summary_text, details, vhp_synced_at",
-                { count: "exact" },
-              )
-              .eq("property_id", propertyId)
-              .eq("period_month", params.periodMonth);
+        const fetchAlertsForMonth = (targetPeriodMonth: string) =>
+          fetchPagedMaybeMissing<Record<string, unknown>>(
+            "Audit malam stok vs VHP",
+            (from, to) => {
+              let q = supabase
+                .from("vhp_inventory_audit_alerts")
+                .select(
+                  "id, audit_date, period_month, store, category, severity, item_code, item_name, sheet_qty, vhp_qty, delta_qty, summary_text, details, vhp_synced_at",
+                  { count: "exact" },
+                )
+                .eq("property_id", propertyId)
+                .eq("period_month", targetPeriodMonth);
 
-            if (params.category) {
-              q = q.eq("category", params.category);
+              if (params.category) {
+                q = q.eq("category", params.category);
+              }
+
+              if (!params.includeGlobal) {
+                q = q.in("store", allowedSorted);
+              } else if (params.category === "obsolete_recipe_ingredient" || allowedSorted.length === 0) {
+                q = q.is("store", null);
+              } else {
+                q = q.or(`store.is.null,store.in.(${allowedSorted.join(",")})`);
+              }
+
+              return q
+                .order("audit_date", { ascending: false })
+                .order("severity", { ascending: true })
+                .order("category", { ascending: true })
+                .order("id", { ascending: true })
+                .range(from, to);
+            },
+            5,
+          );
+
+        const mapRows = (rawRows: readonly Record<string, unknown>[]): VhpInventoryAuditAlertRow[] => {
+          const out: VhpInventoryAuditAlertRow[] = [];
+          for (const r of rawRows) {
+            const categoryVal = String(r.category) as VhpInventoryAuditAlertCategory;
+            if (params.category && categoryVal !== params.category) {
+              continue;
             }
-
-            if (!params.includeGlobal) {
-              q = q.in("store", allowedSorted);
-            } else if (params.category === "obsolete_recipe_ingredient" || allowedSorted.length === 0) {
-              q = q.is("store", null);
-            } else {
-              q = q.or(`store.is.null,store.in.(${allowedSorted.join(",")})`);
+            const storeVal = r.store ? (String(r.store) as WebStockStore) : null;
+            if (storeVal === null) {
+              if (!params.includeGlobal) continue;
+            } else if (!allowedSet.has(storeVal)) {
+              continue;
             }
+            out.push({
+              id: String(r.id),
+              audit_date: String(r.audit_date).slice(0, 10),
+              period_month: String(r.period_month).slice(0, 10),
+              store: storeVal,
+              category: categoryVal,
+              severity: r.severity === "error" ? "error" : "warning",
+              item_code: r.item_code ? String(r.item_code) : null,
+              item_name: r.item_name ? String(r.item_name) : null,
+              sheet_qty: r.sheet_qty !== null && r.sheet_qty !== undefined ? Number(r.sheet_qty) : null,
+              vhp_qty: r.vhp_qty !== null && r.vhp_qty !== undefined ? Number(r.vhp_qty) : null,
+              delta_qty: r.delta_qty !== null && r.delta_qty !== undefined ? Number(r.delta_qty) : null,
+              summary_text: String(r.summary_text ?? ""),
+              details:
+                r.details && typeof r.details === "object" && !Array.isArray(r.details)
+                  ? (r.details as Record<string, unknown>)
+                  : {},
+              vhp_synced_at: String(r.vhp_synced_at ?? ""),
+            });
+          }
+          return out;
+        };
 
-            return q
-              .order("audit_date", { ascending: false })
-              .order("severity", { ascending: true })
-              .order("category", { ascending: true })
-              .order("id", { ascending: true })
-              .range(from, to);
-          },
-          5,
-        );
+        const paged = await fetchAlertsForMonth(params.periodMonth);
 
         if (!paged.schemaReady) {
-          return { schemaReady: false, periodMonth: params.periodMonth, alerts: [] };
+          return {
+            schemaReady: false,
+            periodMonth: params.periodMonth,
+            effectivePeriodMonth: null,
+            alerts: [],
+          };
         }
 
-        const alerts: VhpInventoryAuditAlertRow[] = [];
-        for (const r of paged.rows) {
-          const categoryVal = String(r.category) as VhpInventoryAuditAlertCategory;
-          if (params.category && categoryVal !== params.category) {
-            continue;
-          }
-          const storeVal = r.store ? (String(r.store) as WebStockStore) : null;
-          if (storeVal === null) {
-            if (!params.includeGlobal) continue;
-          } else if (!allowedSet.has(storeVal)) {
-            continue;
-          }
-          alerts.push({
-            id: String(r.id),
-            audit_date: String(r.audit_date).slice(0, 10),
-            period_month: String(r.period_month).slice(0, 10),
-            store: storeVal,
-            category: categoryVal,
-            severity: r.severity === "error" ? "error" : "warning",
-            item_code: r.item_code ? String(r.item_code) : null,
-            item_name: r.item_name ? String(r.item_name) : null,
-            sheet_qty: r.sheet_qty !== null && r.sheet_qty !== undefined ? Number(r.sheet_qty) : null,
-            vhp_qty: r.vhp_qty !== null && r.vhp_qty !== undefined ? Number(r.vhp_qty) : null,
-            delta_qty: r.delta_qty !== null && r.delta_qty !== undefined ? Number(r.delta_qty) : null,
-            summary_text: String(r.summary_text ?? ""),
-            details:
-              r.details && typeof r.details === "object" && !Array.isArray(r.details)
-                ? (r.details as Record<string, unknown>)
-                : {},
-            vhp_synced_at: String(r.vhp_synced_at ?? ""),
-          });
+        if (paged.rows.length > 0) {
+          return {
+            schemaReady: true,
+            periodMonth: params.periodMonth,
+            effectivePeriodMonth: params.periodMonth,
+            alerts: mapRows(paged.rows),
+          };
         }
 
-        return { schemaReady: true, periodMonth: params.periodMonth, alerts };
+        // Bulan yang diminta belum mengembalikan baris untuk filter ini: cek apakah bulan tersebut
+        // memang sudah selesai diaudit VHP (hasil bersih 0 temuan) atau belum pernah diaudit sama sekali.
+        const [anyInRequestedRes, syncStateRes] = await Promise.all([
+          supabase
+            .from("vhp_inventory_audit_alerts")
+            .select("period_month")
+            .eq("property_id", propertyId)
+            .eq("period_month", params.periodMonth)
+            .order("period_month", { ascending: false })
+            .range(0, 0),
+          supabase
+            .from("vhp_cloud_sync_state")
+            .select("status, summary")
+            .eq("property_id", propertyId)
+            .eq("stream", "inventory-audit")
+            .range(0, 0),
+        ]);
+
+        if (anyInRequestedRes.error && !isMissingRelationError(anyInRequestedRes.error)) {
+          throw new Error(`Pemeriksaan bulan audit VHP gagal dibaca: ${anyInRequestedRes.error.message}`);
+        }
+
+        const hasAnyAlertInRequested = (anyInRequestedRes.data ?? []).length > 0;
+        let syncCompletedForRequested = false;
+        if (!syncStateRes.error && (syncStateRes.data ?? []).length > 0) {
+          const syncRow = (syncStateRes.data as Array<{ status?: string | null; summary?: Record<string, unknown> | null }>)[0];
+          const syncedPeriod =
+            syncRow?.summary && typeof syncRow.summary.period_month === "string"
+              ? syncRow.summary.period_month.slice(0, 10)
+              : null;
+          syncCompletedForRequested =
+            syncRow?.status === "ok" &&
+            syncedPeriod !== null &&
+            /^\d{4}-\d{2}-01$/.test(syncedPeriod) &&
+            syncedPeriod >= params.periodMonth;
+        } else if (
+          syncStateRes.error &&
+          !isMissingRelationError(syncStateRes.error) &&
+          !isMissingColumnError(syncStateRes.error)
+        ) {
+          throw new Error(`Status audit VHP gagal dibaca: ${syncStateRes.error.message}`);
+        }
+
+        if (hasAnyAlertInRequested || syncCompletedForRequested) {
+          return {
+            schemaReady: true,
+            periodMonth: params.periodMonth,
+            effectivePeriodMonth: params.periodMonth,
+            alerts: [],
+          };
+        }
+
+        // Bulan yang diminta belum pernah diaudit VHP -> cari bulan teraudit terakhir sebelumnya (< periodMonth).
+        const prevMonthQuery = supabase
+          .from("vhp_inventory_audit_alerts")
+          .select("period_month")
+          .eq("property_id", propertyId);
+
+        const prevMonthRes =
+          typeof (prevMonthQuery as { lt?: unknown }).lt === "function"
+            ? await prevMonthQuery
+                .lt("period_month", params.periodMonth)
+                .order("period_month", { ascending: false })
+                .range(0, 0)
+            : { data: [], error: null };
+
+        if (prevMonthRes.error) {
+          if (isMissingRelationError(prevMonthRes.error)) {
+            return {
+              schemaReady: false,
+              periodMonth: params.periodMonth,
+              effectivePeriodMonth: null,
+              alerts: [],
+            };
+          }
+          throw new Error(`Bulan acuan audit VHP terakhir gagal dibaca: ${prevMonthRes.error.message}`);
+        }
+
+        const latestPrevRow = (prevMonthRes.data ?? [])[0] as { period_month?: string | null } | undefined;
+        const fallbackMonth = latestPrevRow?.period_month ? String(latestPrevRow.period_month).slice(0, 10) : null;
+        if (!fallbackMonth || fallbackMonth >= params.periodMonth) {
+          return {
+            schemaReady: true,
+            periodMonth: params.periodMonth,
+            effectivePeriodMonth: null,
+            alerts: [],
+          };
+        }
+
+        const fallbackPaged = await fetchAlertsForMonth(fallbackMonth);
+        if (!fallbackPaged.schemaReady) {
+          return {
+            schemaReady: false,
+            periodMonth: params.periodMonth,
+            effectivePeriodMonth: null,
+            alerts: [],
+          };
+        }
+
+        return {
+          schemaReady: true,
+          periodMonth: params.periodMonth,
+          effectivePeriodMonth: fallbackMonth,
+          alerts: mapRows(fallbackPaged.rows),
+        };
       },
     });
   },

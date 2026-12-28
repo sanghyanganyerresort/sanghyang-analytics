@@ -169,7 +169,7 @@ describe("getEngAccess lintas seluruh akun dan peran", () => {
     }
 
     state.tables = [];
-    for (const username of ["owner", "direksi", " Owner "]) {
+    for (const username of ["direksi", " Direksi "]) {
       expect(await getEngAccess({ username, role: "admin", propertyId: PROP }), username).toEqual({
         schemaReady: true,
         isAdmin: false,

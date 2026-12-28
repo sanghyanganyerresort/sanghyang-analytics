@@ -101,14 +101,14 @@ describe("password-escrow AES-256-GCM", () => {
     await expect(
       upsertUserPasswordEscrow(
         fakeAdmin,
-        { userId: USER_ID, username: "owner", plaintext: "NewPass123", updatedBy: "owner" },
+        { userId: USER_ID, username: "direksi", plaintext: "NewPass123", updatedBy: "direksi" },
         { NODE_ENV: "production" },
       ),
     ).rejects.toThrow(/PASSWORD_ESCROW_KEY/);
 
     const devRes = await upsertUserPasswordEscrow(
       fakeAdmin,
-      { userId: USER_ID, username: "owner", plaintext: "NewPass123", updatedBy: "owner" },
+      { userId: USER_ID, username: "direksi", plaintext: "NewPass123", updatedBy: "direksi" },
       { NODE_ENV: "development" },
     );
     expect(devRes).toEqual({ stored: false, version: null });
@@ -161,12 +161,12 @@ describe("password-escrow AES-256-GCM", () => {
 
     const first = await upsertUserPasswordEscrow(
       fakeAdmin,
-      { userId: USER_ID, username: "Owner", plaintext: "SandiPertama1!", updatedBy: "Farras" },
+      { userId: USER_ID, username: "Direksi", plaintext: "SandiPertama1!", updatedBy: "Farras" },
       env,
     );
     expect(first).toEqual({ stored: true, version: 1 });
     const row1 = storedRows.get(USER_ID)!;
-    expect(row1.username).toBe("owner");
+    expect(row1.username).toBe("direksi");
     expect(row1.updated_by).toBe("farras");
     expect(
       decryptEscrowPassword(
@@ -182,13 +182,13 @@ describe("password-escrow AES-256-GCM", () => {
 
     const second = await upsertUserPasswordEscrow(
       fakeAdmin,
-      { userId: USER_ID, username: "owner", plaintext: "SandiKedua2@", updatedBy: "owner" },
+      { userId: USER_ID, username: "direksi", plaintext: "SandiKedua2@", updatedBy: "direksi" },
       env,
     );
     expect(second).toEqual({ stored: true, version: 2 });
     const row2 = storedRows.get(USER_ID)!;
     expect(row2.version).toBe(2);
-    expect(row2.updated_by).toBe("owner");
+    expect(row2.updated_by).toBe("direksi");
     expect(
       decryptEscrowPassword(
         USER_ID,

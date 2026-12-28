@@ -14,12 +14,12 @@ const render = () =>
       users: [
         { username: "awi", role: "staff" },
         { username: "gm", role: "admin" },
-        { username: "owner", role: "admin" },
+        { username: "direksi", role: "admin" },
         { username: "amy", role: "admin" },
       ],
       rows: [
         { username: "awi", can_create_wo: true, can_engineer: false, can_view: false },
-        { username: "owner", can_create_wo: true, can_engineer: true, can_view: true },
+        { username: "direksi", can_create_wo: true, can_engineer: true, can_view: true },
         { username: "amy", can_create_wo: true, can_engineer: true, can_view: true },
       ],
     } as Parameters<typeof EngineeringAccessSettings>[0]),
@@ -50,10 +50,10 @@ describe("EngineeringAccessSettings: centang can_create_wo kini berarti Lihat se
     expect(gmViewBox).toContain("disabled");
     expect(gmViewBox).toContain("checked");
 
-    // Direksi (owner): label "Khusus Dashboard" dan seluruh 3 kotak tidak tercentang serta terkunci
+    // Direksi (direksi): label "Khusus Dashboard" dan seluruh 3 kotak tidak tercentang serta terkunci
     expect(html).toContain("Khusus Dashboard");
     for (const col of ["Lihat semua WO", "Engineering", "Lihat progres"]) {
-      const direksiLabel = `${col} untuk ${formatDisplayUsername("owner")}`;
+      const direksiLabel = `${col} untuk ${formatDisplayUsername("direksi")}`;
       const direksiBox = html.match(new RegExp(`<input[^>]*aria-label="${direksiLabel}"[^>]*>`))?.[0] ?? "";
       expect(direksiBox, direksiLabel).not.toBe("");
       expect(direksiBox, direksiLabel).toContain("disabled");

@@ -74,8 +74,8 @@ describe("syncSheetsNow server action", () => {
     });
   });
 
-  it("menolak akun tanpa Daily Inventory (fadil) dan akun baca-saja (gm, owner, direksi) tanpa menyentuh antrean", async () => {
-    for (const blocked of ["fadil", "gm", "owner", "direksi"]) {
+  it("menolak akun tanpa Daily Inventory (fadil) dan akun baca-saja (gm, direksi) tanpa menyentuh antrean", async () => {
+    for (const blocked of ["fadil", "gm", "direksi"]) {
       asUser(blocked);
       const res = await syncSheetsNow();
       expect(res.ok, blocked).toBe(false);

@@ -28,6 +28,8 @@ import { PageHeader, SkeuoCard } from "@/components/skeuo/ui";
 import { loadTikTokAdsDashboardData } from "@/lib/marketing/tiktok-ads-data";
 import { ga4SourceQuality, type Ga4SourceQuality } from "@/lib/marketing/ga4";
 import { adsBalanceData, marketingAccess } from "@/lib/marketing/web";
+import { resolveDefaultMarketingDateRange } from "@/lib/marketing/date-range";
+import { lastVhpDay } from "@/lib/marketing/vhp-load";
 import { loadOutletPromoAudit } from "@/lib/marketing/outlet-promo-audit-data";
 import { loadVhpResortDemographics } from "@/lib/marketing/resort-demographics-server";
 import { dayLabel } from "@/lib/marketing/ads-report";
@@ -172,8 +174,16 @@ export default async function MarketingPage({
   const hasValidRange = Boolean(
     q.startDate && q.endDate && ISO_DAY.test(q.startDate) && ISO_DAY.test(q.endDate) && q.startDate <= q.endDate,
   );
-  const startDate = hasValidRange ? q.startDate! : monthStart;
-  const endDate = hasValidRange ? q.endDate! : today;
+  let startDate = hasValidRange ? q.startDate! : monthStart;
+  let endDate = hasValidRange ? q.endDate! : today;
+  if (!hasValidRange && monthStart === today) {
+    const latestDataDay = me?.propertyId
+      ? await lastVhpDay(me.propertyId).catch(() => null)
+      : null;
+    const defaultRange = resolveDefaultMarketingDateRange(today, { latestDataDay });
+    startDate = defaultRange.startDate;
+    endDate = defaultRange.endDate;
+  }
   const rangeState = { isCustomRange: hasValidRange, startDate, endDate };
   const reportSrc = googleReportSrc(q.bagian === "google" ? q.lihat : undefined, hasValidRange, startDate, endDate);
 

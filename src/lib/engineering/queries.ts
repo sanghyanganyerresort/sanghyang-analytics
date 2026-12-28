@@ -223,7 +223,18 @@ export interface EngStockSnapshot {
   items: EngStockItem[];
   monthOpened: boolean;
   monthMode: "web" | "sheet" | null;
+  /** True bila bulan berjalan belum dibuka di `sheet_hk_months` sehingga saldo carry-over bulan web sebelumnya ditampilkan dan akan otomatis dibuka RPC `eng_use_stock` saat disimpan. */
+  pendingAutoOpen?: boolean;
+  /** Bulan sumber saldo stok (`YYYY-MM-01`), baik bulan berjalan maupun bulan web terakhir untuk carry-over. */
+  sourcePeriodMonth?: string | null;
   priceByCode: Record<string, number>;
+}
+
+export interface EngListOptions {
+  /** Saring daftar berdasarkan tahun kalender (`YYYY`) bila diminta. */
+  year?: number;
+  /** Batas maksimum baris yang dikembalikan (diurutkan terbaru dulu via `created_at DESC`). */
+  limit?: number;
 }
 
 const JOB_COLUMNS_BASE =
@@ -306,15 +317,23 @@ export async function getEngAccess(user: { username: string; role: string; prope
   };
 }
 
-export async function listJobs(propertyId: string): Promise<EngJob[]> {
+export async function listJobs(propertyId: string, options?: EngListOptions): Promise<EngJob[]> {
   const supabase = await createClient();
-  const fetchList = (cols: string) =>
-    supabase
+  const safeLimit =
+    options?.limit && Number.isInteger(options.limit) && options.limit > 0
+      ? Math.min(options.limit, 5000)
+      : 1500;
+  const filterYear = options?.year && Number.isInteger(options.year) ? options.year : null;
+  const fetchList = (cols: string) => {
+    let q = supabase
       .from("eng_jobs")
       .select(`${cols}, eng_bapp(completed_date)`)
-      .eq("property_id", propertyId)
-      .order("created_at", { ascending: false })
-      .limit(1000);
+      .eq("property_id", propertyId);
+    if (filterYear !== null) {
+      q = q.gte("job_date", `${filterYear}-01-01`).lte("job_date", `${filterYear}-12-31`);
+    }
+    return q.order("created_at", { ascending: false }).limit(safeLimit);
+  };
   const { data, error } = await withJobColumns(fetchList);
   if (error) throw new Error(`Daftar pekerjaan Engineering gagal dibaca: ${error.message}`);
   type Row = EngJob & { department_other?: string | null; eng_bapp: { completed_date: string } | { completed_date: string }[] | null };
@@ -328,14 +347,26 @@ export async function listJobs(propertyId: string): Promise<EngJob[]> {
  * "Riwayat WO" untuk peminta & rekan 1 divisi: menampilkan WO buatan akun ini serta rekan sedivisinya
  * (`woPeerUsernames` selaras dengan `_wo_division_group` & policy `eng_jobs_read_own_wo` di migrasi 0128).
  */
-export async function listMyWorkOrders(propertyId: string, username: string): Promise<EngJob[]> {
+export async function listMyWorkOrders(
+  propertyId: string,
+  username: string,
+  options?: EngListOptions,
+): Promise<EngJob[]> {
   const peers = woPeerUsernames(username);
   if (peers.length === 0) return [];
+  const safeLimit =
+    options?.limit && Number.isInteger(options.limit) && options.limit > 0
+      ? Math.min(options.limit, 2000)
+      : 500;
+  const filterYear = options?.year && Number.isInteger(options.year) ? options.year : null;
   const supabase = await createClient();
   const { data, error } = await withJobColumns((cols) => {
     const base = supabase.from("eng_jobs").select(cols).eq("property_id", propertyId).eq("kind", "wo");
-    const filtered = peers.length === 1 ? base.eq("created_by", peers[0]) : base.in("created_by", peers);
-    return filtered.order("created_at", { ascending: false }).limit(200);
+    let filtered = peers.length === 1 ? base.eq("created_by", peers[0]) : base.in("created_by", peers);
+    if (filterYear !== null) {
+      filtered = filtered.gte("job_date", `${filterYear}-01-01`).lte("job_date", `${filterYear}-12-31`);
+    }
+    return filtered.order("created_at", { ascending: false }).limit(safeLimit);
   });
   if (error) throw new Error(`Daftar WO Anda gagal dibaca: ${error.message}`);
   return ((data ?? []) as unknown as EngJob[]).map(withJobDefaults);
@@ -345,17 +376,24 @@ export async function listMyWorkOrders(propertyId: string, username: string): Pr
  * Seluruh WO lintas departemen untuk pemantau penuh (Pak Trian, GM, developer admin) di halaman Riwayat WO.
  * Dijaga oleh RLS `eng_jobs_read` (`_eng_access('view')`).
  */
-export async function listAllWorkOrders(propertyId: string): Promise<EngJob[]> {
+export async function listAllWorkOrders(propertyId: string, options?: EngListOptions): Promise<EngJob[]> {
+  const safeLimit =
+    options?.limit && Number.isInteger(options.limit) && options.limit > 0
+      ? Math.min(options.limit, 5000)
+      : 1000;
+  const filterYear = options?.year && Number.isInteger(options.year) ? options.year : null;
   const supabase = await createClient();
-  const { data, error } = await withJobColumns((cols) =>
-    supabase
+  const { data, error } = await withJobColumns((cols) => {
+    let q = supabase
       .from("eng_jobs")
       .select(cols)
       .eq("property_id", propertyId)
-      .eq("kind", "wo")
-      .order("created_at", { ascending: false })
-      .limit(500),
-  );
+      .eq("kind", "wo");
+    if (filterYear !== null) {
+      q = q.gte("job_date", `${filterYear}-01-01`).lte("job_date", `${filterYear}-12-31`);
+    }
+    return q.order("created_at", { ascending: false }).limit(safeLimit);
+  });
   if (error) throw new Error(`Daftar semua WO gagal dibaca: ${error.message}`);
   return ((data ?? []) as unknown as EngJob[]).map(withJobDefaults);
 }
@@ -524,20 +562,29 @@ export async function listMaterialRequests(
   propertyId: string,
   viewerUsername: string,
   canViewAll: boolean,
+  options?: EngListOptions,
 ): Promise<{ schemaPending: boolean; items: DeptMaterialRequest[] }> {
   const peers = canViewAll ? [] : woPeerUsernames(viewerUsername);
   if (!canViewAll && peers.length === 0) {
     return { schemaPending: false, items: [] };
   }
+  const safeLimit =
+    options?.limit && Number.isInteger(options.limit) && options.limit > 0
+      ? Math.min(options.limit, 2000)
+      : 500;
+  const filterYear = options?.year && Number.isInteger(options.year) ? options.year : null;
   const supabase = await createClient();
   const buildQuery = (cols: string) => {
     const base = supabase.from("eng_material_requests").select(cols).eq("property_id", propertyId);
-    const filtered = canViewAll
+    let filtered = canViewAll
       ? base
       : peers.length === 1
         ? base.eq("created_by", peers[0])
         : base.in("created_by", peers);
-    return filtered.order("created_at", { ascending: false }).limit(300);
+    if (filterYear !== null) {
+      filtered = filtered.gte("mr_date", `${filterYear}-01-01`).lte("mr_date", `${filterYear}-12-31`);
+    }
+    return filtered.order("created_at", { ascending: false }).limit(safeLimit);
   };
 
   const full = await buildQuery(MR_LIST_COLUMNS_0132);
@@ -736,27 +783,100 @@ function parseNonNegativePrice(raw: unknown): number | null {
 /** Snapshot stok gudang Engineering bulan berjalan beserta status mode bulan (web/sheet/belum dibuka) dan harga rata-rata item. */
 export async function getEngStockSnapshot(propertyId: string, todayIso: string): Promise<EngStockSnapshot> {
   const month = `${todayIso.slice(0, 7)}-01`;
-  const [all, webMeta] = await Promise.all([getHkItems(propertyId, "eng"), getStoreWebMeta(propertyId, "eng")]);
-  const currentMonthItems = all.filter((i) => i.period_month === month);
-  const monthMode: "web" | "sheet" | null = webMeta.monthModes[month] ?? (currentMonthItems.length > 0 ? "web" : null);
-  const priceByCode: Record<string, number> = {};
-  for (const i of all) {
-    const p = parseNonNegativePrice(i.average_price);
-    if (p !== null) {
-      priceByCode[i.item_code] = p;
+  const webMeta = await getStoreWebMeta(propertyId, "eng", { monthsOnly: true });
+  const monthModes = webMeta.monthModes ?? {};
+  const explicitMode: "web" | "sheet" | null = monthModes[month] ?? null;
+
+  const sortedPrevMonths = Object.keys(monthModes)
+    .filter((m) => /^\d{4}-\d{2}-01$/.test(m) && m < month)
+    .sort((a, b) => b.localeCompare(a));
+  const latestPrevAnyMonth = sortedPrevMonths[0] ?? null;
+  const latestPrevWebMonth = sortedPrevMonths.find((m) => monthModes[m] === "web") ?? null;
+
+  const toEngStockItems = (rows: readonly Awaited<ReturnType<typeof getHkItems>>[number][]): EngStockItem[] =>
+    rows
+      .filter((i) => (i.stock_akhir ?? 0) > 0)
+      .map((i) => ({
+        item_code: i.item_code,
+        item_name: i.item_name,
+        unit: i.unit,
+        stock_akhir: Number(i.stock_akhir ?? 0),
+        average_price: parseNonNegativePrice(i.average_price),
+      }))
+      .sort((a, b) => a.item_name.localeCompare(b.item_name, "id-ID"));
+
+  const fillPrices = (
+    priceByCode: Record<string, number>,
+    rows: readonly Awaited<ReturnType<typeof getHkItems>>[number][],
+  ) => {
+    for (const i of rows) {
+      const p = parseNonNegativePrice(i.average_price);
+      if (p !== null) priceByCode[i.item_code] = p;
     }
+  };
+
+  if (explicitMode !== null) {
+    const [prevRows, currentRows] = await Promise.all([
+      latestPrevAnyMonth ? getHkItems(propertyId, "eng", latestPrevAnyMonth) : Promise.resolve([]),
+      getHkItems(propertyId, "eng", month),
+    ]);
+    const priceByCode: Record<string, number> = {};
+    fillPrices(priceByCode, prevRows);
+    fillPrices(priceByCode, currentRows);
+    const currentMonthItems = currentRows.filter((i) => i.period_month === month);
+    return {
+      items: toEngStockItems(currentMonthItems),
+      monthOpened: true,
+      monthMode: explicitMode,
+      pendingAutoOpen: false,
+      sourcePeriodMonth: month,
+      priceByCode,
+    };
   }
-  const items = currentMonthItems
-    .filter((i) => (i.stock_akhir ?? 0) > 0)
-    .map((i) => ({
-      item_code: i.item_code,
-      item_name: i.item_name,
-      unit: i.unit,
-      stock_akhir: Number(i.stock_akhir ?? 0),
-      average_price: parseNonNegativePrice(i.average_price),
-    }))
-    .sort((a, b) => a.item_name.localeCompare(b.item_name, "id-ID"));
-  return { items, monthOpened: monthMode !== null, monthMode, priceByCode };
+
+  // Bulan berjalan belum ada di sheet_hk_months (mis. pagi 1 Jan sebelum buka bulan):
+  // jika ada bulan web sebelumnya, kembalikan saldo akhir bulan tersebut sebagai stok carry-over
+  // karena RPC `eng_use_stock` otomatis membuka bulan baru saat pemakaian disimpan.
+  if (latestPrevWebMonth) {
+    const prevRows = await getHkItems(propertyId, "eng", latestPrevWebMonth);
+    const currentMonthItems = prevRows.filter((i) => i.period_month === month);
+    const priceByCode: Record<string, number> = {};
+    if (currentMonthItems.length > 0) {
+      fillPrices(priceByCode, prevRows);
+      return {
+        items: toEngStockItems(currentMonthItems),
+        monthOpened: true,
+        monthMode: "web",
+        pendingAutoOpen: false,
+        sourcePeriodMonth: month,
+        priceByCode,
+      };
+    }
+    const carrySourceItems = prevRows.filter((i) => i.period_month === latestPrevWebMonth);
+    fillPrices(priceByCode, carrySourceItems);
+    return {
+      items: toEngStockItems(carrySourceItems),
+      monthOpened: false,
+      monthMode: null,
+      pendingAutoOpen: true,
+      sourcePeriodMonth: latestPrevWebMonth,
+      priceByCode,
+    };
+  }
+
+  const fallbackRows = await getHkItems(propertyId, "eng", month);
+  const priceByCode: Record<string, number> = {};
+  fillPrices(priceByCode, fallbackRows);
+  const currentMonthItems = fallbackRows.filter((i) => i.period_month === month);
+  const inferredMode: "web" | null = currentMonthItems.length > 0 ? "web" : null;
+  return {
+    items: toEngStockItems(currentMonthItems),
+    monthOpened: inferredMode !== null,
+    monthMode: inferredMode,
+    pendingAutoOpen: false,
+    sourcePeriodMonth: inferredMode ? month : null,
+    priceByCode,
+  };
 }
 
 /** Barang gudang Engineering bulan berjalan yang masih ada stoknya (sumber sama dengan Daily Inventory). */

@@ -4729,6 +4729,7 @@ describe("extractVhpTransferInputs & ingestVhpCloudPayload (Receiving hardening,
         item_name: string;
         unit: string | null;
         item_section: string;
+        opening_locked: boolean;
         stock_awal: string;
         total_in: string;
         total_transfer_in: string;
@@ -4736,14 +4737,16 @@ describe("extractVhpTransferInputs & ingestVhpCloudPayload (Receiving hardening,
         total_transfer_out: string;
         stock_akhir: string;
       }> = [
-        { store: "bar", item_code: "2200008", item_name: "Sprite Slim 250Ml", unit: "Can", item_section: "standard", stock_awal: "15", total_in: "0", total_transfer_in: "0", total_out: "0", total_transfer_out: "0", stock_akhir: "15" },
-        { store: "bar", item_code: "2201058", item_name: "Gilbey's Dry Gin 700ml", unit: "Btl", item_section: "standard", stock_awal: "1", total_in: "0", total_transfer_in: "0", total_out: "0", total_transfer_out: "0", stock_akhir: "1" },
-        { store: "sg_food", item_code: "1108010", item_name: "Tuna Can @185gr", unit: "Can", item_section: "standard", stock_awal: "1", total_in: "0", total_transfer_in: "0", total_out: "0", total_transfer_out: "0", stock_akhir: "1" },
-        { store: "banquet", item_code: "3324036", item_name: "Ice Tong Kecil", unit: "Pcs", item_section: "standard", stock_awal: "1", total_in: "0", total_transfer_in: "0", total_out: "0", total_transfer_out: "0", stock_akhir: "1" },
-        { store: "dbc", item_code: "2201202", item_name: "Syrup Monin Grenadine 700Ml", unit: "Btl", item_section: "standard", stock_awal: "0.9", total_in: "0", total_transfer_in: "0", total_out: "0", total_transfer_out: "0", stock_akhir: "0.9" },
-        { store: "dbc", item_code: "1104002", item_name: "Bawang Merah", unit: "Kg", item_section: "standard", stock_awal: "0.03", total_in: "0", total_transfer_in: "0", total_out: "0.025", total_transfer_out: "0", stock_akhir: "0.005" },
-        { store: "main", item_code: "1100001", item_name: "Ayam Fillet", unit: "Kg", item_section: "standard", stock_awal: "10", total_in: "0", total_transfer_in: "0", total_out: "0", total_transfer_out: "0", stock_akhir: "10" },
-        { store: "kitchen", item_code: "WIP-SAUS-01", item_name: "Saus Dasar WIP", unit: "Kg", item_section: "semi_finished", stock_awal: "4", total_in: "0", total_transfer_in: "0", total_out: "0", total_transfer_out: "0", stock_akhir: "4" },
+        { store: "bar", item_code: "2200008", item_name: "Sprite Slim 250Ml", unit: "Can", item_section: "standard", opening_locked: true, stock_awal: "15", total_in: "0", total_transfer_in: "0", total_out: "0", total_transfer_out: "0", stock_akhir: "15" },
+        { store: "bar", item_code: "2201058", item_name: "Gilbey's Dry Gin 700ml", unit: "Btl", item_section: "standard", opening_locked: true, stock_awal: "1", total_in: "0", total_transfer_in: "0", total_out: "0", total_transfer_out: "0", stock_akhir: "1" },
+        { store: "sg_food", item_code: "1108010", item_name: "Tuna Can @185gr", unit: "Can", item_section: "standard", opening_locked: true, stock_awal: "1", total_in: "0", total_transfer_in: "0", total_out: "0", total_transfer_out: "0", stock_akhir: "1" },
+        { store: "banquet", item_code: "3324036", item_name: "Ice Tong Kecil", unit: "Pcs", item_section: "standard", opening_locked: true, stock_awal: "1", total_in: "0", total_transfer_in: "0", total_out: "0", total_transfer_out: "0", stock_akhir: "1" },
+        { store: "dbc", item_code: "2201202", item_name: "Syrup Monin Grenadine 700Ml", unit: "Btl", item_section: "standard", opening_locked: true, stock_awal: "0.9", total_in: "0", total_transfer_in: "0", total_out: "0", total_transfer_out: "0", stock_akhir: "0.9" },
+        { store: "dbc", item_code: "1104002", item_name: "Bawang Merah", unit: "Kg", item_section: "standard", opening_locked: true, stock_awal: "0.03", total_in: "0", total_transfer_in: "0", total_out: "0.025", total_transfer_out: "0", stock_akhir: "0.005" },
+        { store: "main", item_code: "1100001", item_name: "Ayam Fillet", unit: "Kg", item_section: "standard", opening_locked: false, stock_awal: "10", total_in: "0", total_transfer_in: "0", total_out: "0", total_transfer_out: "0", stock_akhir: "10" },
+        { store: "main", item_code: "1100099", item_name: "Gula Seed PDF", unit: "Kg", item_section: "standard", opening_locked: true, stock_awal: "5", total_in: "0", total_transfer_in: "0", total_out: "0", total_transfer_out: "0", stock_akhir: "5" },
+        { store: "kitchen", item_code: "KTW-MANUAL-01", item_name: "Bumbu Manual", unit: "Kg", item_section: "standard", opening_locked: true, stock_awal: "6", total_in: "0", total_transfer_in: "0", total_out: "0", total_transfer_out: "0", stock_akhir: "6" },
+        { store: "kitchen", item_code: "WIP-SAUS-01", item_name: "Saus Dasar WIP", unit: "Kg", item_section: "semi_finished", opening_locked: false, stock_awal: "4", total_in: "0", total_transfer_in: "0", total_out: "0", total_transfer_out: "0", stock_akhir: "4" },
       ];
 
       let insertedAlertsPayload = "";
@@ -4913,8 +4916,9 @@ describe("extractVhpTransferInputs & ingestVhpCloudPayload (Receiving hardening,
             period_month: "2026-12-01",
             full_vhp_snapshot: true,
             balances: [
-              // Pak Trian menyesuaikan Ayam Fillet Main Store ke 14.5; 6 barang lain 0 di VHP sehingga absen dari balances
+              // Pak Trian menyesuaikan Ayam Fillet & Gula Main Store; 6 barang lain sudah 0 di VHP sehingga absen dari l-bestand
               { store_no: "01", item_code: "1100001", opening_qty: 14.5, in_qty: 0, out_qty: 0, actual_qty: 14.5 },
+              { store_no: "01", item_code: "1100099", opening_qty: 20, in_qty: 0, out_qty: 0, actual_qty: 20 },
             ],
           },
         },
@@ -4924,16 +4928,18 @@ describe("extractVhpTransferInputs & ingestVhpCloudPayload (Receiving hardening,
       expect(run1.ok).toBe(true);
       if (!run1.ok) return;
       expect(run1.inventoryAuditMutated).toBe(true);
-      expect(run1.counts.auditOpeningUpdated).toBe(7);
+      expect(run1.counts.auditOpeningUpdated).toBe(8);
       expect(preLockAllStoresCalled).toBe(true);
       expect(openingUpdateSql).toContain("abs(coalesce(i.stock_awal, 0) - v.vhp_opening)");
+      expect(openingUpdateSql).not.toContain("AND i.opening_locked = false");
+      expect(openingUpdateSql).not.toContain("opening_locked = true");
       expect(openingUpdateNonWipSql).toContain("coalesce(i.item_section, 'standard') <> 'semi_finished'");
       expect(lockOrder).toEqual(["banquet", "bar", "dbc", "main", "sg_food"]);
       expect(recalcStores).toEqual(["banquet", "bar", "dbc", "main", "sg_food"]);
       expect(auditActions.length).toBe(5);
       expect(auditLogPayloads.every((p) => Array.isArray(p.afterData.changes))).toBe(true);
       const allRowAfterRun1 = syncRows.get("all")?.summary as { counts?: Record<string, unknown> } | undefined;
-      expect(allRowAfterRun1?.counts?.auditOpeningUpdated).toBe(7);
+      expect(allRowAfterRun1?.counts?.auditOpeningUpdated).toBe(8);
       expect(sheetState.find((r) => r.store === "bar" && r.item_code === "2200008")?.stock_awal).toBe("0");
       expect(sheetState.find((r) => r.store === "bar" && r.item_code === "2201058")?.stock_awal).toBe("0");
       expect(sheetState.find((r) => r.store === "sg_food" && r.item_code === "1108010")?.stock_awal).toBe("0");
@@ -4942,6 +4948,8 @@ describe("extractVhpTransferInputs & ingestVhpCloudPayload (Receiving hardening,
       expect(sheetState.find((r) => r.store === "dbc" && r.item_code === "1104002")?.stock_awal).toBe("0");
       expect(sheetState.find((r) => r.store === "dbc" && r.item_code === "1104002")?.stock_akhir).toBe("-0.025");
       expect(sheetState.find((r) => r.store === "main" && r.item_code === "1100001")?.stock_awal).toBe("14.5");
+      expect(sheetState.find((r) => r.store === "main" && r.item_code === "1100099")?.stock_awal).toBe("20");
+      expect(sheetState.find((r) => r.store === "kitchen" && r.item_code === "KTW-MANUAL-01")?.stock_awal).toBe("6");
       expect(sheetState.find((r) => r.store === "kitchen" && r.item_code === "WIP-SAUS-01")?.stock_awal).toBe("4");
       expect(insertedAlertsPayload).not.toContain("2200008");
       expect(insertedAlertsPayload).not.toContain("1100001");

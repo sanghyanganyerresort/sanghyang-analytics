@@ -1,6 +1,11 @@
 import { Prisma } from "@prisma/client";
 import { todayISO } from "@/lib/format-date";
-import { isVhpAutoSyncPeriodOpen, isWebStockStore, type WebStockStore } from "@/lib/sheets/hk-web-input";
+import {
+  isVhpAutoSyncPeriodOpen,
+  isWebStockStore,
+  WEB_STOCK_STORES,
+  type WebStockStore,
+} from "@/lib/sheets/hk-web-input";
 import { aggregateObsoleteAlertMenus, flattenAggregatedMenuBreakdowns } from "./inventory-audit";
 import { formatVhpPosOutNote } from "./pos-out-note";
 import {
@@ -211,7 +216,7 @@ async function bulkPostConsumptionGroupTx(
           ${item.unitCostSnapshot > 0 ? item.unitCostSnapshot : null}::numeric,
           NULL,
           1,
-          ${initOpening !== 0}, false, false
+          ${initOpening !== 0}::boolean, false, false
         )`;
       });
       itemsInsertedCount += await tx.$executeRaw`
@@ -377,9 +382,9 @@ export async function loadObsoleteRecipeIngredientKeysTx(
           WHERE property_id = ${propertyId}::uuid
             AND period_month = ANY(${uniqueMonths}::date[])
           UNION
-          SELECT (s.summary ->> 'period_month')::date AS pm
+          SELECT r.pm AS pm
           FROM public.vhp_cloud_sync_state s
-          INNER JOIN req_months r ON r.pm = (s.summary ->> 'period_month')::date
+          INNER JOIN req_months r ON r.pm <= (s.summary ->> 'period_month')::date
           WHERE s.property_id = ${propertyId}::uuid
             AND s.stream = 'inventory-audit'
             AND s.status = 'ok'
@@ -474,11 +479,98 @@ export async function checkPosAuditSchemaReady(tx: Prisma.TransactionClient): Pr
   return Boolean(c?.has_audit && c?.has_cons && c?.has_art && c?.has_rez && c?.has_lin && c?.has_master);
 }
 
+/**
+ * Membuka bulan stok `periodMonth` (`<= currentMonthWib`) secara proaktif via `public._ensure_web_stock_month_internal`
+ * untuk seluruh gudang Daily Inventory yang sudah memiliki bulan sebelumnya (`period_month < periodMonth`)
+ * tetapi belum memiliki baris pada `periodMonth`. Menjamin Night Audit pergantian bulan/tahun (mis. 1 Jan 03:07 WIB)
+ * tidak pernah melewatkan carry-over stok, definisi WIP, atau potongan `out_vhp`.
+ */
+export async function ensureProactiveWebStockMonthsTx(
+  tx: Prisma.TransactionClient,
+  propertyId: string,
+  periodMonth: string,
+  options: {
+    todayIso?: string;
+    actorLabel: string;
+    reasonPrefix: string;
+    targetStores?: readonly WebStockStore[];
+    locksAlreadyHeld?: boolean;
+    activeVhpInventoryPeriodMonth?: string | null;
+  },
+): Promise<WebStockStore[]> {
+  if (!/^\d{4}-\d{2}-01$/.test(periodMonth)) return [];
+  const today = options.todayIso ?? todayISO();
+  const currentMonthWib = `${today.slice(0, 7)}-01`;
+  const activeVhpMonth = options.activeVhpInventoryPeriodMonth ?? null;
+  if (periodMonth > currentMonthWib || !isVhpAutoSyncPeriodOpen(periodMonth, today, undefined, activeVhpMonth)) {
+    return [];
+  }
+
+  const fnCheck = await tx.$queryRaw<{ has_fn: string | null }[]>`
+    SELECT to_regprocedure('public._ensure_web_stock_month_internal(uuid,text,date,text,text)')::text AS has_fn
+  `;
+  if (!fnCheck[0]?.has_fn) return [];
+
+  const missingRows = await tx.$queryRaw<{ store: string }[]>`
+    SELECT DISTINCT prev.store
+    FROM public.sheet_hk_months prev
+    WHERE prev.property_id = ${propertyId}::uuid
+      AND prev.period_month < ${periodMonth}::date
+      AND NOT EXISTS (
+        SELECT 1
+        FROM public.sheet_hk_months cur
+        WHERE cur.property_id = prev.property_id
+          AND cur.store = prev.store
+          AND cur.period_month = ${periodMonth}::date
+      )
+    ORDER BY prev.store ASC
+  `;
+  const allowedTargets = options.targetStores ? new Set(options.targetStores) : null;
+  const storesToOpen = missingRows
+    .map((r) => r.store)
+    .filter((s): s is WebStockStore => isWebStockStore(s) && (!allowedTargets || allowedTargets.has(s)))
+    .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+
+  if (storesToOpen.length === 0) return [];
+
+  if (!options.locksAlreadyHeld) {
+    // Ambil seluruh kunci sheet_sync:* secara alfabetis penuh agar bebas deadlock dengan penulis stok lain dalam transaksi sama.
+    const allStoresSorted = [...WEB_STOCK_STORES].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    await tx.$executeRaw`
+      WITH ordered AS MATERIALIZED (
+        SELECT s
+        FROM unnest(${allStoresSorted}::text[]) WITH ORDINALITY AS t(s, ord)
+        ORDER BY ord ASC
+      )
+      SELECT pg_advisory_xact_lock(hashtext('sheet_sync:' || s || ':' || ${propertyId}))
+      FROM ordered
+    `;
+  }
+
+  const opened: WebStockStore[] = [];
+  for (const store of storesToOpen) {
+    await tx.$executeRaw`
+      SELECT public._ensure_web_stock_month_internal(
+        ${propertyId}::uuid,
+        ${store},
+        ${periodMonth}::date,
+        ${`${options.reasonPrefix} (${store})`},
+        ${options.actorLabel}
+      )
+    `;
+    opened.push(store);
+  }
+  return opened;
+}
+
 /** Memuat katalog Artikel POS, Master Barang, Header/Baris Resep, & parameter harga `htparam 1024` dari database. */
 export async function loadVhpRecipeCatalogsTx(
   tx: Prisma.TransactionClient,
   propertyId: string,
-  options?: { costBasisParam1024Override?: number | null },
+  options?: {
+    costBasisParam1024Override?: number | null;
+    targetPeriodMonths?: readonly string[];
+  },
 ): Promise<VhpRecipeCatalogs | null> {
   const artRows = await tx.$queryRaw<
     {
@@ -656,14 +748,58 @@ export async function loadVhpRecipeCatalogsTx(
       `;
       if (wipRows.length > 0) {
         trackedWipByStoreMonth = new Map();
+        const wipMonthsByStore = new Map<string, string[]>();
         for (const w of wipRows) {
-          const key = `${w.store}|${w.period_month.slice(0, 10)}`;
+          const pm = w.period_month.slice(0, 10);
+          const key = `${w.store}|${pm}`;
           let set = trackedWipByStoreMonth.get(key);
           if (!set) {
             set = new Set();
             trackedWipByStoreMonth.set(key, set);
+            const months = wipMonthsByStore.get(w.store) ?? [];
+            months.push(pm);
+            wipMonthsByStore.set(w.store, months);
           }
           set.add(w.wip_recipe_no);
+        }
+
+        // Bila bulan target masih belum punya baris sheet_hk_items sama sekali (mis. awal tahun sebelum buka bulan),
+        // jatuhkan pembacaan wip_recipe_no ke max(period_month) < target_month agar resep WIP-* tidak meledak jadi bahan mentah.
+        const targetMonths = [
+          ...new Set(
+            (options?.targetPeriodMonths && options.targetPeriodMonths.length > 0
+              ? options.targetPeriodMonths
+              : [`${todayISO().slice(0, 7)}-01`]
+            ).filter((m) => /^\d{4}-\d{2}-01$/.test(m)),
+          ),
+        ];
+        if (targetMonths.length > 0) {
+          const existingStoreMonths = await tx.$queryRaw<{ store: string; period_month: string }[]>`
+            SELECT DISTINCT store, period_month::text AS period_month
+            FROM public.sheet_hk_items
+            WHERE property_id = ${propertyId}::uuid
+              AND period_month = ANY(${targetMonths}::date[])
+          `;
+          const populatedSet = new Set(
+            existingStoreMonths.map((r) => `${r.store}|${r.period_month.slice(0, 10)}`),
+          );
+          for (const [store, knownMonths] of wipMonthsByStore.entries()) {
+            const sortedMonths = [...knownMonths].sort();
+            for (const tm of targetMonths) {
+              const targetKey = `${store}|${tm}`;
+              if (trackedWipByStoreMonth.has(targetKey) || populatedSet.has(targetKey)) continue;
+              let latestPrior: string | null = null;
+              for (const pm of sortedMonths) {
+                if (pm < tm) latestPrior = pm;
+              }
+              if (latestPrior) {
+                const priorSet = trackedWipByStoreMonth.get(`${store}|${latestPrior}`);
+                if (priorSet && priorSet.size > 0) {
+                  trackedWipByStoreMonth.set(targetKey, new Set(priorSet));
+                }
+              }
+            }
+          }
         }
       }
     }
@@ -703,6 +839,7 @@ export async function persistPosAuditAndConsumptionTx(
     actorLabel: string;
     auditTitlePrefix?: string;
     openingHintMap?: ReadonlyMap<string, number>;
+    activeVhpInventoryPeriodMonth?: string | null;
   },
 ): Promise<{
   auditCount: number;
@@ -713,6 +850,7 @@ export async function persistPosAuditAndConsumptionTx(
 }> {
   const { propertyId, dateFrom, dateTo, built, autoPostOut, actorLabel } = params;
   const today = params.todayIso ?? todayISO();
+  const activeVhpMonth = params.activeVhpInventoryPeriodMonth ?? null;
   const auditTitlePrefix = params.auditTitlePrefix ?? "OUT Resep POS VHP";
 
   // Serialisasi penulisan audit POS per properti agar Hitung Ulang & ingest tidak saling menabrak (PG 23505 / deadlock).
@@ -880,7 +1018,7 @@ export async function persistPosAuditAndConsumptionTx(
     for (const prev of existingPosted) {
       if (!activeHashes.has(prev.source_hash)) {
         const pm = prev.period_month.slice(0, 10);
-        if (!isVhpAutoSyncPeriodOpen(pm, today)) continue;
+        if (!isVhpAutoSyncPeriodOpen(pm, today, undefined, activeVhpMonth)) continue;
         const key = `${prev.target_store}|${pm}`;
         let bucket = staleByStoreMonth.get(key);
         if (!bucket) {
@@ -907,7 +1045,7 @@ export async function persistPosAuditAndConsumptionTx(
     const lockStores = new Set<string>();
     for (const b of staleByStoreMonth.values()) lockStores.add(b.store);
     for (const g of activeGrouped.values()) {
-      if (isVhpAutoSyncPeriodOpen(g.periodMonth, today)) {
+      if (isVhpAutoSyncPeriodOpen(g.periodMonth, today, undefined, activeVhpMonth)) {
         lockStores.add(g.store);
       }
     }
@@ -1000,6 +1138,7 @@ export async function persistPosAuditAndConsumptionTx(
       : [];
   const periodOpenByGroupKey = new Map<string, boolean>();
   const readonlyGroupKeys = new Set<string>();
+  let hasEnsureWebMonthFn: boolean | null = null;
   for (const group of orderedGroups) {
     const groupKey = `${group.store}|${group.periodMonth}`;
     const monthRows = await tx.$queryRaw<{ input_mode: string }[]>`
@@ -1009,8 +1148,28 @@ export async function persistPosAuditAndConsumptionTx(
         AND store = ${group.store}
         AND period_month = ${group.periodMonth}::date
     `;
-    const mode = monthRows[0]?.input_mode ?? null;
-    const periodOpen = mode === "web" && isVhpAutoSyncPeriodOpen(group.periodMonth, today);
+    let mode = monthRows[0]?.input_mode ?? null;
+    if (mode === null && isVhpAutoSyncPeriodOpen(group.periodMonth, today, undefined, activeVhpMonth)) {
+      if (hasEnsureWebMonthFn === null) {
+        const fnCheck = await tx.$queryRaw<{ has_fn: string | null }[]>`
+          SELECT to_regprocedure('public._ensure_web_stock_month_internal(uuid,text,date,text,text)')::text AS has_fn
+        `;
+        hasEnsureWebMonthFn = Boolean(fnCheck[0]?.has_fn);
+      }
+      if (hasEnsureWebMonthFn) {
+        const ensuredRows = await tx.$queryRaw<{ ensured?: { input_mode?: string } | null }[]>`
+          SELECT public._ensure_web_stock_month_internal(
+            ${propertyId}::uuid,
+            ${group.store},
+            ${group.periodMonth}::date,
+            ${`Pembukaan otomatis bulan stok saat sinkron OUT Resep POS VHP (${group.store})`},
+            ${actorLabel}
+          ) AS ensured
+        `;
+        mode = ensuredRows[0]?.ensured?.input_mode ?? "web";
+      }
+    }
+    const periodOpen = mode === "web" && isVhpAutoSyncPeriodOpen(group.periodMonth, today, undefined, activeVhpMonth);
     periodOpenByGroupKey.set(groupKey, periodOpen);
     if (!periodOpen) {
       readonlyGroupKeys.add(groupKey);
@@ -1204,11 +1363,13 @@ export async function reconcilePosOutWithObsoleteAlertsTx(
     todayIso?: string;
     actorLabel: string;
     openingHintMap?: ReadonlyMap<string, number>;
+    activeVhpInventoryPeriodMonth?: string | null;
   },
 ): Promise<{ outPostedCount: number; outDeletedCount: number }> {
   const { propertyId, periodMonth, actorLabel } = params;
   const today = params.todayIso ?? todayISO();
-  if (!/^\d{4}-\d{2}-01$/.test(periodMonth) || !isVhpAutoSyncPeriodOpen(periodMonth, today)) {
+  const activeVhpMonth = params.activeVhpInventoryPeriodMonth ?? null;
+  if (!/^\d{4}-\d{2}-01$/.test(periodMonth) || !isVhpAutoSyncPeriodOpen(periodMonth, today, undefined, activeVhpMonth)) {
     return { outPostedCount: 0, outDeletedCount: 0 };
   }
 

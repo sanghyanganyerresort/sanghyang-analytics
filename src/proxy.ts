@@ -7,6 +7,7 @@ import {
   isReadOnlyUser,
 } from "@/lib/auth/capabilities";
 import { isSameOriginBrowserMutation } from "@/lib/auth/same-origin";
+import { emailToUsername, isRetiredUsername } from "@/lib/auth/username";
 
 // /api/cron dan /api/ingest/vhp-cloud memvalidasi Authorization: Bearer sendiri (timingSafeEqual); tanpa sesi browser.
 const PUBLIC_PATHS = ["/login", "/api/health", "/api/cron", "/api/ingest/vhp-cloud"] as const;
@@ -75,7 +76,10 @@ export async function proxy(request: NextRequest) {
 
   // getClaims memverifikasi token ES256 di server ini dan hanya menghubungi Supabase saat token perlu disegarkan.
   const { data } = await supabase.auth.getClaims();
-  const user = data?.claims?.sub ? data.claims : null;
+  const rawClaims = data?.claims?.sub ? data.claims : null;
+  const rawEmail = typeof rawClaims?.email === "string" ? rawClaims.email : "";
+  // Fail-closed untuk JWT lama akun pensiun (owner, kukuh) agar tidak bertahan selama jendela kedaluwarsa token.
+  const user = rawClaims && !isRetiredUsername(emailToUsername(rawEmail)) ? rawClaims : null;
 
   if (!user && !isPublic) {
     if (isApiRoute) {
@@ -103,13 +107,14 @@ export async function proxy(request: NextRequest) {
           ),
         );
       }
+      const targetPath = defaultHomePathForUser(email);
       const url = request.nextUrl.clone();
-      url.pathname = defaultHomePathForUser(email);
+      url.pathname = targetPath === pathname ? "/login" : targetPath;
       url.search = "";
       return withNoIndex(NextResponse.redirect(url));
     }
 
-    // Sabuk pengaman lapisan edge untuk akun baca-saja (gm/owner/direksi): tolak semua HTTP mutasi ke /api/** dan
+    // Sabuk pengaman lapisan edge untuk akun baca-saja (gm/direksi): tolak semua HTTP mutasi ke /api/** dan
     // /marketing/laporan selain endpoint POST ekspor PDF baca-saja. Server Actions (Next-Action pada halaman)
     // dijaga eksplisit di tiap fungsi "use server" agar signOut dan changeOwnPassword tetap berfungsi.
     const methodUpper = request.method.toUpperCase();

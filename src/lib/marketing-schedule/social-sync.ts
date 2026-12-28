@@ -15,6 +15,7 @@ import {
   isSafePublicHttpUrl,
   isScheduleOutletKey,
   normalizeScheduleOutletKey,
+  type MarketingScheduleItem,
   type ScheduleOutletKey,
   type ScheduleSourcePlatform,
   type ScheduleStatus,
@@ -104,10 +105,40 @@ async function runInTx<T>(
   return fn(client);
 }
 
-function defaultUntilIso(today: string): string {
+export function defaultUntilIso(today: string, referenceDate: Date = new Date()): string {
   const year = Number(today.slice(0, 4));
-  const nextYear = Number.isFinite(year) ? year + 1 : 2027;
-  return `${nextYear}-12-31`;
+  const baseYear = Number.isFinite(year) && year >= 2000 ? year : referenceDate.getUTCFullYear();
+  return `${baseYear + 1}-12-31`;
+}
+
+/**
+ * Memproyeksikan status baris `social_sync` tersimpan (`userEdited === false`) yang tanggal berakhirnya
+ * sudah lewat (`endDate < todayIso`) menjadi `completed` (`progressPct = 100`) secara dinamis di runtime,
+ * agar promo/event sosmed yang berakhir di akhir tahun langsung masuk daftar riwayat saat pergantian hari/tahun
+ * tanpa menunggu siklus sinkronisasi berikutnya.
+ */
+export function projectExpiredSocialSyncItems(
+  items: readonly MarketingScheduleItem[],
+  todayIso: string,
+): MarketingScheduleItem[] {
+  if (!ISO_DAY_RE.test(todayIso)) return [...items];
+  return items.map((item) => {
+    if (
+      item.sourceType === "social_sync" &&
+      !item.userEdited &&
+      item.status !== "cancelled" &&
+      ISO_DAY_RE.test(item.endDate) &&
+      item.endDate < todayIso &&
+      (item.status !== "completed" || item.progressPct < 100)
+    ) {
+      return {
+        ...item,
+        status: "completed",
+        progressPct: 100,
+      };
+    }
+    return item;
+  });
 }
 
 function cleanBoundedText(raw: string | null | undefined, maxLen: number): string {

@@ -1,4 +1,10 @@
-import { emailToUsername } from "@/lib/auth/username";
+import { emailToUsername, isRetiredUsername } from "@/lib/auth/username";
+
+const UUID_USERNAME_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function isInvalidOrRetiredUsername(username: string): boolean {
+  return !username || isRetiredUsername(username) || username.includes("@") || UUID_USERNAME_RE.test(username);
+}
 
 /**
  * Rute halaman yang tertutup bagi akun baca-saja (formulir buat WO/RAB dan formulir buat MR baru).
@@ -115,7 +121,7 @@ export interface StaffAccess {
 /**
  * Satu-satunya sumber hak akses per username. Fungsi `_can_access_data_sheet_store`, `_is_data_sheets_only_user`,
  * `_is_strict_data_sheets_only_user`, `_can_edit_data_sheets`, `_can_access_settings`, dan `_eng_access('create_wo')` di
- * migrasi terbaru (`0120`..`0140`) harus sama persis; `staff-access-parity.test.ts` membandingkan keduanya.
+ * migrasi terbaru (`0120`..`0141`) harus sama persis; `staff-access-parity.test.ts` membandingkan keduanya.
  * Username yang tidak tercantum tetap mendapat perilaku bawaan sebelum peta ini ada (staf biasa, semua gudang, Pengaturan hanya bila role admin).
  */
 export const STAFF_ACCESS: ReadonlyMap<string, StaffAccess> = new Map<string, StaffAccess>([
@@ -147,7 +153,6 @@ export const STAFF_ACCESS: ReadonlyMap<string, StaffAccess> = new Map<string, St
   ["friska", { tier: "department", stores: ["admin"] }],
   ["fela", { tier: "department", stores: ["sales", "sport", "souvenir"] }],
   ["gm", { tier: "read_only", displayName: "GM" }],
-  ["owner", { tier: "read_only", displayName: "Direksi", dashboardOnly: true }],
   ["direksi", { tier: "read_only", displayName: "Direksi", dashboardOnly: true }],
 ]);
 
@@ -297,7 +302,7 @@ export function canManageDeptMaterialRequest(
   return ALL_MR_APPROVER_SET.has(caps.username);
 }
 
-/** Mengubah username internal menjadi label tampilan (mis. `owner` -> `Direksi`, `meli` -> `Meli Indriani`). */
+/** Mengubah username internal menjadi label tampilan (mis. `direksi` -> `Direksi`, `meli` -> `Meli Indriani`). */
 export function formatDisplayUsername(username: string): string {
   const key = username.trim().toLowerCase();
   return STAFF_ACCESS.get(key)?.displayName ?? username;
@@ -472,7 +477,7 @@ export function getUserCapabilities(
   env?: Record<string, string | undefined>,
 ): UserCapabilities {
   const username = normalizeCapabilityUsername(identifier);
-  if (!username) {
+  if (isInvalidOrRetiredUsername(username)) {
     return {
       username: "",
       isReadOnly: false,
@@ -612,7 +617,7 @@ export function canViewDashboard(
 
 /**
  * Hak akses mengunduh paket PDF Marked VHP Report (mencakup data arsip privat Night Audit + nama tamu).
- * Terbatas ketat untuk akun Dashboard P&L eksekutif (Direksi/Owner) serta akun akses penuh (farras);
+ * Terbatas ketat untuk akun Dashboard P&L eksekutif (Direksi) serta akun akses penuh (farras);
  * akun GM memakai Dashboard standar (SkeuoDashboard + Unduh laporan cetak) identik dengan awi.
  */
 export function canExportMarkedVhpReport(
@@ -692,8 +697,8 @@ export function canPullDataSheets(
  * Hak memicu dan memantau sinkronisasi data terpadu lintas seluruh sumber (VHP Cloud 12 stream baca-saja,
  * Google Sheet DML, promo sosmed Jadwal Marketing, dan pembaruan data pasar/Knowledge Graph) dari halaman mana pun.
  * Terbuka bagi seluruh akun aplikasi yang boleh mengubah data (`developer`, `all_in`, `marketing`, `engineering`,
- * `department`, dan staf non-read-only); tertutup ketat bagi akun baca-saja (`gm`), Direksi (`owner`, `direksi`),
- * email eksternal, UUID fallback, dan sesi kosong.
+ * `department`, dan staf non-read-only); tertutup ketat bagi akun baca-saja (`gm`), Direksi (`direksi`),
+ * akun khusus Daily Inventory (`amy`), email eksternal, UUID fallback, dan sesi kosong.
  */
 export function canTriggerUnifiedSync(
   identifier: string | null | undefined,
@@ -779,7 +784,7 @@ export function canEditMarketingSchedule(
 
 /**
  * Mengembalikan true jika `pathname` diizinkan untuk akun tersebut.
- * - Akun khusus Dashboard (`owner`/`direksi`): hanya `/`, `/pengaturan` (+ sub-path), `/login`, `/api/health` (+ sub-path), dan `/api/dashboard/export-vhp-pdf`.
+ * - Akun khusus Dashboard (`direksi`): hanya `/`, `/pengaturan` (+ sub-path), `/login`, `/api/health` (+ sub-path), dan `/api/dashboard/export-vhp-pdf`.
  * - Akun baca-saja non-dashboardOnly (`gm`): seluruh rute operasional (termasuk Dashboard standar `/` seperti `awi`), Marketing, `/engineering/saya` (Riwayat WO baca-saja), dan `/pengaturan` (ubah sandi) KECUALI `/engineering/baru`, `/engineering/mr/baru`, serta `/api/dashboard/export-vhp-pdf` (yang dijaga ketat untuk Direksi & farras).
  * - Akun tampilan sederhana (Engineering dan departemen): hanya `/data-sheets`, `/engineering`, `/cetak/engineering`, `/pengaturan`, `/login`, dan `/api/health`.
  * - Akun tanpa gudang (Marketing): tanpa Daily Inventory; tanpa hak WO berarti tanpa halaman Engineering sama sekali.
@@ -791,6 +796,10 @@ export function isPathAllowedForUser(
   pathname: string,
   env?: Record<string, string | undefined>,
 ): boolean {
+  const normalized = normalizeCapabilityUsername(identifier);
+  if (normalized && isInvalidOrRetiredUsername(normalized)) {
+    return false;
+  }
   const caps = getUserCapabilities(identifier, env);
   if (
     matchesPrefix(pathname, ["/api/dashboard/export-vhp-pdf"]) &&

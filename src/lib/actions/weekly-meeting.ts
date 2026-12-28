@@ -16,6 +16,7 @@ import { computeRange } from "@/lib/dashboard/range-data";
 import { clampIsoDate } from "@/lib/dashboard/filter-range";
 import { groupPurchases, type PurchaseGroup } from "@/lib/dashboard/purchase-groups";
 import { NO_FILE, type DateSpan, type RevenueSource } from "@/lib/dashboard/range-report";
+import { meetingHasRevenueEvidence, resolveDefaultDashboardMonth } from "@/lib/dashboard/revenue-trend";
 import { isDocCountOnlyVhpPurchase } from "@/lib/vhp-cloud/transform";
 
 export interface SavedWeeklyMeeting {
@@ -297,6 +298,23 @@ function daysBetween(start: string, end: string): number {
   return Math.round((Date.parse(`${end}T00:00:00Z`) - Date.parse(`${start}T00:00:00Z`)) / 86_400_000) + 1;
 }
 
+function resolveMonthBounds(allMeetings: SavedWeeklyMeeting[], month: string): { startDate: string; endDate: string } {
+  const startDate = `${month}-01`;
+  // Up to the last day with revenue evidence in that month, so month-to-date F/O stays exact even if a purchase-only row exists later.
+  const lastRevCovered = allMeetings
+    .filter(meetingHasRevenueEvidence)
+    .map((m) => m.period_end)
+    .filter((d) => d.startsWith(month))
+    .sort()
+    .pop();
+  const lastAnyCovered = allMeetings
+    .map((m) => m.period_end)
+    .filter((d) => d.startsWith(month))
+    .sort()
+    .pop();
+  return { startDate, endDate: lastRevCovered ?? lastAnyCovered ?? lastDayOfMonth(month) };
+}
+
 /**
  * Dashboard and presentation data for any period. A session ("day" mode) is the
  * period of that upload; "range" and "month" are free date ranges. All of them are
@@ -310,6 +328,8 @@ export async function getPresentationData(params: {
   month?: string;
   /** Also compute the previous period of equal length ("vs lalu"; off unless asked). */
   compare?: boolean;
+  /** When true (default landing without explicit filter), fall back to the latest month with actual revenue data if target month is empty. */
+  fallbackToLatestDataMonth?: boolean;
 }): Promise<PresentationQueryResult> {
   const allMeetings = await listWeeklyMeetings();
   const latest = allMeetings[0] ?? null;
@@ -317,10 +337,14 @@ export async function getPresentationData(params: {
   const mode: PresentationPeriodMode = params.mode === "range" || params.mode === "month" ? params.mode : "day";
   const selected = allMeetings.find((m) => m.id === params.meetingId) ?? latest;
   const selectedMeetingId = selected?.id ?? "";
-  const month =
+  const requestedMonth =
     params.month && /^\d{4}-(0[1-9]|1[0-2])$/.test(params.month)
       ? params.month
       : (latest?.period_end.slice(0, 7) ?? "");
+  let month =
+    mode === "month" && params.fallbackToLatestDataMonth && requestedMonth
+      ? resolveDefaultDashboardMonth(allMeetings, requestedMonth)
+      : requestedMonth;
 
   let startDate = latest?.period_start ?? "";
   let endDate = latest?.period_end ?? "";
@@ -332,19 +356,45 @@ export async function getPresentationData(params: {
     if (params.endDate && ISO_DATE.test(params.endDate)) endDate = clampIsoDate(params.endDate);
     if (endDate < startDate) [startDate, endDate] = [endDate, startDate];
   } else if (mode === "month" && month) {
-    startDate = `${month}-01`;
-    // Up to the last day any upload covers in that month, so month-to-date F/O stays exact.
-    const lastCovered = allMeetings.map((m) => m.period_end).filter((d) => d.startsWith(month)).sort().pop();
-    endDate = lastCovered ?? lastDayOfMonth(month);
+    const bounds = resolveMonthBounds(allMeetings, month);
+    startDate = bounds.startDate;
+    endDate = bounds.endDate;
   }
 
   const empty = { allMeetings, data: null, matchedCount: 0, mode, selectedMeetingId, startDate, endDate, month };
   const me = await currentUser();
   if (!latest || !me?.propertyId || isDataSheetsOnlyUser(me.username) || isStrictDataSheetsOnlyUser(me.username)) return empty;
 
-  const overlapping = allMeetings.filter((m) => m.period_start <= endDate && m.period_end >= startDate);
-  const data = await getRangeMeetingData(me.propertyId, allMeetings, startDate, endDate, overlapping[0] ?? selected ?? latest, params.compare === true);
-  return { ...empty, data, matchedCount: overlapping.length };
+  let overlapping = allMeetings.filter((m) => m.period_start <= endDate && m.period_end >= startDate);
+  let data = await getRangeMeetingData(me.propertyId, allMeetings, startDate, endDate, overlapping[0] ?? selected ?? latest, params.compare === true);
+
+  // If the current calendar month still has zero actual revenue rows (e.g. 1 Jan before Night Audit),
+  // fall back automatically to the latest earlier month that has actual revenue data.
+  if (
+    mode === "month" &&
+    params.fallbackToLatestDataMonth &&
+    month &&
+    (!data || data.range?.revenueSource === "none")
+  ) {
+    const fallbackMonth = resolveDefaultDashboardMonth(allMeetings, month, { strictBefore: month });
+    if (fallbackMonth && fallbackMonth !== month) {
+      month = fallbackMonth;
+      const bounds = resolveMonthBounds(allMeetings, month);
+      startDate = bounds.startDate;
+      endDate = bounds.endDate;
+      overlapping = allMeetings.filter((m) => m.period_start <= endDate && m.period_end >= startDate);
+      data = await getRangeMeetingData(
+        me.propertyId,
+        allMeetings,
+        startDate,
+        endDate,
+        overlapping[0] ?? selected ?? latest,
+        params.compare === true,
+      );
+    }
+  }
+
+  return { allMeetings, data, matchedCount: overlapping.length, mode, selectedMeetingId, startDate, endDate, month };
 }
 
 const getInventoryItemsForMeeting = cache(async (propertyId: string, meetingId: string): Promise<Record<string, unknown>[]> =>

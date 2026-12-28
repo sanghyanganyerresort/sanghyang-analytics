@@ -1835,3 +1835,135 @@ Atas permintaan pemilik untuk menyediakan akun `GM` (`gm@sanghyang-analytics.loc
   2. Kembalikan helper SQL & RPC ke definisi `0094`/`0098`/`0121`/`0136`/`0137`/`0138` (`_can_edit_data_sheets`, `_can_access_settings`, `_can_mutate_operational_data`, `_eng_access`, `eng_set_user_access`, `_can_read_requester_wo`, `_can_read_all_mr`, `_can_manage_dept_mr`, `_can_access_marketing_schedule`, `replace_wa_bookings`, `upsert_tiktok_ads_report`, policy `eng_user_access_read`, serta policy `_read` pada tabel Marketing, Konfigurasi/Target, P&L, dan `weekly_*`), lalu `DROP FUNCTION IF EXISTS public._is_strict_data_sheets_only_user(text);` dan hapus entri `0140_add_amy_data_sheets_all_in_access` dari `supabase_migrations.schema_migrations` diikuti `NOTIFY pgrst, 'reload schema';`.
 
 
+
+---
+
+## Tambahan 28 Des 2026: Penghapusan Akun `owner` (Migrasi Aman ke `direksi`, `0141`) & Pengaman Perpindahan Tahun (`0142`)
+
+> [!IMPORTANT]
+> **Status 28 Des 2026: Sudah diverifikasi di PostgreSQL lokal (`127.0.0.1:55432`) dan diterapkan ke Supabase produksi (`fckrcmjcnfzqmyhdstwm`, ledger `20261228000200` dan `20261228000300`) bersamaan dengan rilis kode ke `origin/main` (seluruh pasca-cek lulus 100%).**
+
+### 1. Migrasi `0141_remove_owner_account_migrate_to_direksi.sql`
+- **Tujuan:** Menghapus akun `owner` sesuai permintaan pemilik karena akun `direksi` sudah ada sebagai satu-satunya akun resmi Direksi (khusus Dashboard P&L `/` dan ubah sandi sendiri di `/pengaturan`).
+- **Mekanisme anti-lockout & kelengkapan GoTrue (idempoten):**
+  - **Kasus 1 (`owner@sanghyang-analytics.local` ada, `direksi@sanghyang-analytics.local` belum ada — kondisi aktual produksi):**
+    - Memperbarui `auth.users.email` in-place menjadi `'direksi@sanghyang-analytics.local'`, memastikan `email_confirmed_at = coalesce(email_confirmed_at, now())`, memperbarui `raw_user_meta_data` bila memuat key `'email'`, serta membersihkan kolom alur ganti email GoTrue (`email_change`, `email_change_token_new`, `email_change_token_current`, `email_change_confirm_status`, `email_change_sent_at`) secara kondisional berbasis `information_schema.columns` sehingga `id` (`4a13c4ef-e815-461a-a57f-dc7e2f446a80`), `encrypted_password`, dan `public.profiles` tetap utuh.
+    - Memperbarui `auth.identities` pada `provider = 'email'`: menetapkan `identity_data` (`email`, `sub`, `email_verified = true`) tanpa menyentuh kolom generated `email` secara langsung, serta memperbarui `provider_id` dari `'owner@sanghyang-analytics.local'` ke UUID akun (bila kolom `provider_id` tersedia).
+    - Mencabut seluruh sesi aktif (`auth.sessions`) dan refresh token (`auth.refresh_tokens`) milik akun `owner` secara kondisional agar tidak ada sesi/token lama yang bertahan.
+    - Memigrasikan baris `public.user_password_escrow` dari `username = 'owner'` menjadi `'direksi'` (dengan `version = version + 1`), serta menghapus baris `public.eng_user_access` milik `'owner'`.
+  - **Kasus 2 (keduanya sudah ada atau ada sisa `owner`):** mencabut `auth.sessions` dan `auth.refresh_tokens`, membersihkan `eng_user_access`, `user_password_escrow`, men-NULL-kan `weekly_meetings.created_by`, lalu menghapus baris `owner@sanghyang-analytics.local` dari `auth.users`.
+  - Memperbarui 3 helper boolean RLS anti-NULL terkunci `set search_path = ''`:
+    - `public._is_dashboard_only_user(text)` -> `in ('direksi')`
+    - `public._is_readonly_user(text)` -> `in ('gm', 'direksi')`
+    - `public._can_access_settings(text)` -> menghapus `'owner'` dari daftar staf `not in (...)`, serta menolak eksplisit email eksternal (`@`), pola UUID fallback, dan username pensiun `'owner'`.
+- **Pengaman lapisan aplikasi (`username.ts`, `capabilities.ts`, `role.ts`, `proxy.ts`):**
+  - `RETIRED_USERNAMES` (`owner`, `kukuh`) ditolak fail-closed di `proxy.ts` (401 untuk `/api/*`, 307 ke `/login` untuk halaman), `currentUser()` (mengembalikan `null`), `getUserCapabilities()`, serta `isReservedUsername()` (memblokir pembuatan ulang akun pensiun di `/pengaturan`).
+
+### 2. Migrasi `0142_year_rollover_voucher_pk_and_stock_guards.sql`
+- **Tujuan:** Mengamankan perpindahan tahun (`2026 -> 2027` dan tahun-tahun berikutnya) pada arsip voucher GL VHP dan Daily Inventory, sekaligus memperkeras helper akses gudang stok.
+- **Perubahan skema & RPC:**
+  1. `public.vhp_report_gl_vouchers`: mengubah primary key secara idempoten dari `(property_id, jnr)` menjadi `(property_id, entry_date, jnr)` (dilindungi `set local lock_timeout = '5s'`; PostgreSQL tidak mendukung `NOT VALID` pada `PRIMARY KEY`) sehingga reset nomor `jnr` saat Close Year VHP tidak menimpa voucher tahun sebelumnya.
+  2. `public._can_access_data_sheet_store(text, text)`: mempertahankan seluruh matriks akun `0137` / `STAFF_ACCESS` dan menambahkan penolakan segera di awal untuk string kosong, `p_store IS NULL`, email eksternal (`@`), pola UUID fallback, serta username pensiun `'owner'`.
+  3. `public.recalc_web_stock_month`: menghapus batas kaku `v_guard > 24` yang keluar diam-diam; menaikkan batas aman menjadi 600 bulan (50 tahun) dan melempar exception eksplisit `'ROLLOVER_GUARD_EXCEEDED'` jika terlampaui (Zero Fallback), sambil mempertahankan seluruh fitur `0126`.
+  4. `public.upsert_web_stock_item`: mengunci `set search_path = ''`, menambahkan guard awal anti-email-eksternal/anti-UUID/anti-`'owner'`, mempertahankan seluruh fitur `0114` (`p_content`, `p_last_price`), serta mengizinkan sunting item eksisting dengan `stock_awal` negatif warisan carry-over bulan sebelumnya selama `p_stock_awal = v_existing.stock_awal` (tetap menolak input negatif baru yang berbeda).
+  5. Menambahkan RPC `public.open_web_stock_months_batch(p_stores text[], p_target_month date) returns text[]` (`security definer`, `set search_path = ''`, hak eksekusi khusus `authenticated`) dengan validasi autentikasi, guard awal anti-email-eksternal/anti-UUID/anti-`'owner'` (`42501`), anti-read-only, anti-bulan-masa-depan WIB, penolakan array multi-dimensi atau panjang > 40 (`INVALID_STORES_BATCH`), urutan kunci advisory alfabetis (anti-deadlock), cek `_can_access_data_sheet_store`, syarat sudah memiliki bulan sebelumnya, penerusan `p_system_actor = null` agar audit log mencatat aktor sesi asli, dan idempoten.
+
+### 3. Urutan Rollout Aman ke Produksi (Dijalankan Pemilik)
+> [!WARNING]
+> **Urutan wajib:** Terapkan `0141` dan `0142` di Supabase produksi (`fckrcmjcnfzqmyhdstwm`) **tepat sebelum atau bersamaan** dengan deploy kode baru ke `origin/main`.
+> - Bila kode baru (tanpa `LOGIN_ALIAS_TO_EMAIL`) dideploy sebelum `0141`, login username `direksi` akan mencari `direksi@sanghyang-analytics.local` sebelum email di `auth.users` berpindah dari `owner@sanghyang-analytics.local`.
+> - Bila `0142` mengubah PK `vhp_report_gl_vouchers` menjadi `(property_id, entry_date, jnr)` saat sinkronisasi VHP lama masih berjalan, worker lama akan gagal dengan **SQLSTATE `42P10`** (`there is no unique or exclusion constraint matching the ON CONFLICT specification`). Pastikan **0 run aktif `vhp-cloud-stream.yml`** sebelum menerapkan `0142`, dan deploy kode ingest VHP (`ON CONFLICT (property_id, entry_date, jnr)`) segera setelah migrasi.
+> - **Login ulang Direksi & cache dropdown login:** `0141` mencabut otomatis seluruh sesi dan refresh token lama milik `owner` sehingga pengguna `direksi` **wajib login ulang secara bersih** pasca cutover (memakai username `direksi` dan sandi lama Direksi). Daftar dropdown username di halaman `/login` menggunakan cache `revalidate: 300` (maksimal **5 menit**), sehingga nama `owner` akan hilang otomatis paling lambat 5 menit setelah migrasi atau langsung hilang setelah admin membuka aksi user di `/pengaturan`.
+
+1. **Pra-cek workflow GitHub Actions (`vhp-cloud-stream.yml` = 0 run aktif):**
+   ```bash
+   gh run list --workflow=vhp-cloud-stream.yml --status=in_progress --limit 5
+   gh run list --workflow=vhp-cloud-stream.yml --status=queued --limit 5
+   # Pastikan keduanya kosong (0 run aktif) sebelum menjalankan migrasi 0142 agar tidak memicu SQLSTATE 42P10.
+   ```
+2. **Pra-cek baca-saja produksi (ledger & kolom GoTrue):**
+   ```sql
+   SELECT version, name FROM supabase_migrations.schema_migrations
+   WHERE name IN ('0140_add_amy_data_sheets_all_in_access', '0141_remove_owner_account_migrate_to_direksi', '0142_year_rollover_voucher_pk_and_stock_guards')
+   ORDER BY version;
+
+   SELECT
+     u.id,
+     u.email,
+     u.email_confirmed_at,
+     u.raw_user_meta_data,
+     u.email_change,
+     u.email_change_confirm_status,
+     i.provider_id,
+     i.identity_data ->> 'email' AS identity_email,
+     (SELECT count(*) FROM auth.sessions s WHERE s.user_id = u.id) AS active_sessions
+   FROM auth.users u
+   LEFT JOIN auth.identities i ON i.user_id = u.id AND i.provider = 'email'
+   WHERE lower(trim(u.email)) IN ('owner@sanghyang-analytics.local', 'direksi@sanghyang-analytics.local');
+   ```
+3. **Terapkan migrasi `0141_remove_owner_account_migrate_to_direksi.sql`** lewat `apply_migration` Supabase dengan `name = '0141_remove_owner_account_migrate_to_direksi'`.
+4. **Terapkan migrasi `0142_year_rollover_voucher_pk_and_stock_guards.sql`** lewat `apply_migration` Supabase dengan `name = '0142_year_rollover_voucher_pk_and_stock_guards'`.
+5. **Verifikasi baca-saja pasca-migrasi produksi:**
+   ```sql
+   -- Verifikasi 0141: owner hilang, direksi utuh lengkap dengan kolom GoTrue & 0 sesi lama tersisa
+   SELECT
+     u.id,
+     u.email,
+     u.email_confirmed_at,
+     u.raw_user_meta_data,
+     u.email_change,
+     u.email_change_token_new,
+     u.email_change_token_current,
+     u.email_change_confirm_status,
+     u.email_change_sent_at,
+     p.role,
+     i.provider_id,
+     i.identity_data ->> 'email' AS identity_email,
+     i.identity_data ->> 'sub' AS identity_sub,
+     i.identity_data ->> 'email_verified' AS identity_email_verified,
+     (SELECT count(*) FROM auth.sessions s WHERE s.user_id = u.id) AS active_sessions
+   FROM auth.users u
+   LEFT JOIN public.profiles p ON p.id = u.id
+   LEFT JOIN auth.identities i ON i.user_id = u.id AND i.provider = 'email'
+   WHERE lower(trim(u.email)) IN ('owner@sanghyang-analytics.local', 'direksi@sanghyang-analytics.local');
+   -- Harapan: 1 baris (direksi@sanghyang-analytics.local), email_confirmed_at terisi, email_change = '',
+   -- email_change_confirm_status = 0, email_change_sent_at IS NULL, provider_id = u.id::text,
+   -- identity_email = 'direksi@sanghyang-analytics.local', identity_email_verified = 'true', active_sessions = 0.
+
+   SELECT
+     public._is_dashboard_only_user('direksi') AS do_direksi,
+     public._is_dashboard_only_user('owner') AS do_owner,
+     public._is_readonly_user('gm') AS ro_gm,
+     public._is_readonly_user('direksi') AS ro_direksi,
+     public._is_readonly_user('owner') AS ro_owner,
+     public._can_access_settings('direksi') AS set_direksi,
+     public._can_access_settings('owner') AS set_owner,
+     public._can_access_settings('attacker@gmail.com') AS set_ext,
+     public._can_access_settings('amy') AS set_amy,
+     public._can_access_data_sheet_store('owner', 'hk') AS ds_owner,
+     public._can_access_data_sheet_store('attacker@gmail.com', 'hk') AS ds_ext;
+   -- Harapan: true, false, true, true, false, false, false, false, false, false, false
+
+   -- Verifikasi 0142: PK baru vhp_report_gl_vouchers & fungsi baru + search_path='' + privilege minimum
+   SELECT conname, pg_get_constraintdef(oid) AS def
+   FROM pg_constraint
+   WHERE conrelid = 'public.vhp_report_gl_vouchers'::regclass AND contype = 'p';
+   -- Harapan: PRIMARY KEY (property_id, entry_date, jnr)
+
+   SELECT proname, proconfig
+   FROM pg_proc
+   WHERE pronamespace = 'public'::regnamespace
+     AND proname IN ('_can_access_data_sheet_store', 'recalc_web_stock_month', 'upsert_web_stock_item', 'open_web_stock_months_batch')
+   ORDER BY proname;
+
+   SELECT
+     has_function_privilege('anon', 'public.open_web_stock_months_batch(text[],date)', 'EXECUTE') AS anon_batch,
+     has_function_privilege('authenticated', 'public.open_web_stock_months_batch(text[],date)', 'EXECUTE') AS auth_batch,
+     has_function_privilege('service_role', 'public.open_web_stock_months_batch(text[],date)', 'EXECUTE') AS svc_batch;
+   -- Harapan: false, true, false
+   ```
+6. **Deploy kode baru ke `origin/main` (Vercel)** segera setelah langkah 3–5 selesai, lalu minta pengguna `direksi` melakukan **login ulang bersih** memakai username `direksi` dengan sandi lama Direksi (harus langsung masuk ke Dashboard P&L eksekutif `/` tanpa perlu reset sandi) dan pastikan `owner` tidak lagi tampil di daftar akun login (setelah cache `revalidate: 300` berakhir maks 5 menit) maupun di Pengaturan.
+
+### 4. Rencana Rollback (Hanya Atas Keputusan Pemilik)
+- **Rollback `0141`**: bila diperlukan, kembalikan `auth.users.email` dan `auth.identities.identity_data->>'email'` untuk UUID `4a13c4ef-e815-461a-a57f-dc7e2f446a80` ke `'owner@sanghyang-analytics.local'`, kembalikan `user_password_escrow.username` ke `'owner'`, pulihkan definisi `0120`/`0140` untuk `_is_dashboard_only_user`, `_is_readonly_user`, dan `_can_access_settings`, lalu hapus baris `0141_remove_owner_account_migrate_to_direksi` dari `supabase_migrations.schema_migrations`.
+- **Rollback `0142`**: `DROP FUNCTION IF EXISTS public.open_web_stock_months_batch(text[], date);`, kembalikan `_can_access_data_sheet_store` ke `0137`, `recalc_web_stock_month` ke `0126`, `upsert_web_stock_item` ke `0114`, PK `vhp_report_gl_vouchers` ke `(property_id, jnr)` (hanya bila belum ada `jnr` ganda lintas tahun), lalu hapus baris `0142_year_rollover_voucher_pk_and_stock_guards` dari `supabase_migrations.schema_migrations` diikuti `NOTIFY pgrst, 'reload schema';`.

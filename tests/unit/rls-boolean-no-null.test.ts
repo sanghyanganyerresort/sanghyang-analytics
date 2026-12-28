@@ -258,7 +258,7 @@ test("Migrasi 0137: seluruh helper boolean RLS tidak pernah mengembalikan NULL (
         public._can_access_data_sheet_store('awi', null) AS awi_null,
         public._can_access_data_sheet_store('gita', null) AS gita_null,
         public._can_access_data_sheet_store('fadil', null) AS fadil_null,
-        public._can_access_data_sheet_store('owner', null) AS owner_null,
+        public._can_access_data_sheet_store('direksi', null) AS direksi_null,
         public._can_access_data_sheet_store('gm', null) AS gm_null,
         public._can_access_data_sheet_store(null, 'kitchen') AS null_user,
         public._can_access_data_sheet_store('', 'kitchen') AS empty_user,
@@ -269,7 +269,7 @@ test("Migrasi 0137: seluruh helper boolean RLS tidak pernah mengembalikan NULL (
     assert.strictEqual(storeFlags.awi_null, false);
     assert.strictEqual(storeFlags.gita_null, false);
     assert.strictEqual(storeFlags.fadil_null, false);
-    assert.strictEqual(storeFlags.owner_null, false);
+    assert.strictEqual(storeFlags.direksi_null, false);
     assert.strictEqual(storeFlags.gm_null, false);
     assert.strictEqual(storeFlags.null_user, false);
     assert.strictEqual(storeFlags.empty_user, false);

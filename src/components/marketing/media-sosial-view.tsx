@@ -531,7 +531,7 @@ export function MediaSosialView({
   socialCompareInitialData?: CompetitorSocialComparison | null;
   /** False bagi pengguna non-farras: menghapus tab Kompetitor, Berita, Iklan, dan Strategy dari DOM. */
   allowRestrictedTabs?: boolean;
-  /** True untuk akun baca-saja (gm/owner): menyembunyikan panel ekstensi dan tombol sinkronisasi/unggah. */
+  /** True untuk akun baca-saja (gm/direksi): menyembunyikan panel ekstensi dan tombol sinkronisasi/unggah. */
   readOnly?: boolean;
   /** Slot tombol aksi di header (mis. Perbarui Semua Data untuk akun non-read-only). */
   actionsSlot?: ReactNode;

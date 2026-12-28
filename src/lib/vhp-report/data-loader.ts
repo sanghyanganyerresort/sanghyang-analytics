@@ -63,6 +63,72 @@ function monthEndIso(ym: string): string {
   return `${ym}-${String(last).padStart(2, "0")}`;
 }
 
+function addDaysIso(isoDate: string, days: number): string {
+  const dt = new Date(`${isoDate}T00:00:00Z`);
+  dt.setUTCDate(dt.getUTCDate() + days);
+  return dt.toISOString().slice(0, 10);
+}
+
+/** Mengambil tanggal tutup buku akuntansi TERBARU lintas snapshot master dan status bulan P&L (bukan baris ASC pertama). */
+export function resolveLatestAccountingCloseDate(
+  masterCloseDate: string | null | undefined,
+  pnlMonthStatuses: ReadonlyArray<Pick<VhpPnlMonthStatus, "periodMonth" | "status" | "hasCloseMonth" | "accountingCloseDate">>,
+): string | null {
+  const candidates: string[] = [];
+  const pushValid = (raw: string | null | undefined) => {
+    const clean = raw ? raw.slice(0, 10) : "";
+    if (isValidIsoDate(clean)) candidates.push(clean);
+  };
+  pushValid(masterCloseDate);
+  for (const s of pnlMonthStatuses) {
+    pushValid(s.accountingCloseDate);
+    if ((s.status === "closed_gl" || s.hasCloseMonth) && s.periodMonth && /^\d{4}-\d{2}$/.test(s.periodMonth)) {
+      pushValid(monthEndIso(s.periodMonth));
+    }
+  }
+  if (candidates.length === 0) return null;
+  candidates.sort();
+  return candidates[candidates.length - 1] ?? null;
+}
+
+/** Menentukan daftar tahun fiskal COA yang wajib dimuat: selalu mencakup `[startYear - 1, ...yearsInRange]` plus tahun pembanding & tutup buku. */
+export function computeGlAccountFiscalYears(
+  startDate: string,
+  endDate: string,
+  comparisonStartDate: string,
+  accountingCloseDate: string | null,
+): number[] {
+  const startYear = Number(startDate.slice(0, 4));
+  const endYear = Number(endDate.slice(0, 4));
+  const compYear = Number(comparisonStartDate.slice(0, 4));
+  const closeYear =
+    accountingCloseDate && isValidIsoDate(accountingCloseDate) ? Number(accountingCloseDate.slice(0, 4)) : startYear - 1;
+  const minYear = Math.min(startYear - 1, compYear, closeYear);
+  const maxYear = Math.max(endYear, startYear);
+  const years: number[] = [];
+  for (let y = minYear; y <= maxYear; y += 1) {
+    years.push(y);
+  }
+  return years;
+}
+
+/** Menentukan tanggal awal kueri mutasi GL: selalu mundur sampai `accounting_close_date + 1 hari` (atau awal tahun lalu bila belum pernah tutup buku). */
+export function computeGlMovementQueryStart(
+  startDate: string,
+  comparisonStartDate: string,
+  accountingCloseDate: string | null,
+): string {
+  const startYear = Number(startDate.slice(0, 4));
+  const candidates = [startDate, comparisonStartDate, `${startYear}-01-01`];
+  if (accountingCloseDate && isValidIsoDate(accountingCloseDate)) {
+    const dayAfterClose = addDaysIso(accountingCloseDate, 1);
+    candidates.push(dayAfterClose);
+  } else {
+    candidates.push(`${startYear - 1}-01-01`);
+  }
+  return candidates.sort()[0];
+}
+
 function enumerateMonths(start: string, end: string): string[] {
   const out: string[] = [];
   let y = Number(start.slice(0, 4));
@@ -336,20 +402,69 @@ export async function loadMarkedVhpReportInput(
   const comp = previousPnlPeriod(startDate, endDate);
   const startYear = Number(startDate.slice(0, 4));
   const endYear = Number(endDate.slice(0, 4));
-  const fiscalYears = startYear === endYear ? [endYear] : [startYear, endYear];
   const yearStart = `${endYear}-01-01`;
-  const movQueryStart = [startDate, comp.start, `${startYear}-01-01`].sort()[0];
   const pnlQueryStart = [comp.start, yearStart, `${startYear}-01-01`].sort()[0];
   const salesQueryStart = comp.start < startDate ? comp.start : startDate;
 
+  // Muat snapshot master & status tutup buku terlebih dahulu (ringan) agar accountingCloseDate terbaru
+  // menentukan batas mundur movQueryStart (accounting_close_date + 1 hari) & fiscalYears secara akurat.
+  const [masterRows, pnlStatusRows] = await Promise.all([
+    db.$queryRaw<RawMasterRow[]>`
+      SELECT business_date::text AS business_date,
+             accounting_close_date::text AS accounting_close_date,
+             hotel_info, htparams, gl_departments, gl_fstypes, stores, suppliers,
+             fixed_assets, open_bills, resplan_12m,
+             h_rezept_count::int AS h_rezept_count,
+             inventory_articles_count::int AS inventory_articles_count
+      FROM public.vhp_report_master_snapshot
+      WHERE property_id = ${propertyId}::uuid
+      LIMIT 1
+    `.catch((err: unknown) => {
+      if (isMissingReportTableError(err)) return [] as RawMasterRow[];
+      throw err;
+    }),
+
+    db.$queryRaw<RawPnlStatusRow[]>`
+      SELECT period_month, status,
+             has_close_month, has_out_to_gl, has_jv_inv, has_rcv_to_gl, has_payroll,
+             accounting_close_date::text AS accounting_close_date,
+             inventory_gl_date::text AS inventory_gl_date,
+             rcv_gl_date::text AS rcv_gl_date,
+             data_through::text AS data_through
+      FROM public.vhp_pnl_month_status
+      WHERE property_id = ${propertyId}::uuid
+      ORDER BY period_month ASC
+    `.catch((err: unknown) => {
+      if (isMissingReportTableError(err)) return [] as RawPnlStatusRow[];
+      throw err;
+    }),
+  ]);
+
+  const master = masterRows[0] ?? null;
+  const pnlMonthStatuses: VhpPnlMonthStatus[] = pnlStatusRows.map((s) => ({
+    periodMonth: s.period_month,
+    status: s.status as VhpPnlMonthStatus["status"],
+    hasCloseMonth: Boolean(s.has_close_month),
+    hasOutToGl: Boolean(s.has_out_to_gl),
+    hasJvInv: Boolean(s.has_jv_inv),
+    hasRcvToGl: Boolean(s.has_rcv_to_gl),
+    hasPayroll: Boolean(s.has_payroll),
+    accountingCloseDate: s.accounting_close_date ? s.accounting_close_date.slice(0, 10) : null,
+    inventoryGlDate: s.inventory_gl_date ? s.inventory_gl_date.slice(0, 10) : null,
+    rcvGlDate: s.rcv_gl_date ? s.rcv_gl_date.slice(0, 10) : null,
+    dataThrough: s.data_through ? s.data_through.slice(0, 10) : null,
+  }));
+
+  const accountingCloseDate = resolveLatestAccountingCloseDate(master?.accounting_close_date, pnlMonthStatuses);
+  const fiscalYears = computeGlAccountFiscalYears(startDate, endDate, comp.start, accountingCloseDate);
+  const movQueryStart = computeGlMovementQueryStart(startDate, comp.start, accountingCloseDate);
+
   const [
     dailyRows,
-    coaRows,
+    initialCoaRows,
     movRows,
     voucherRows,
-    masterRows,
     pnlRows,
-    pnlStatusRows,
     salesRows,
     foLodgingYtdRows,
     purchaseRows,
@@ -407,21 +522,6 @@ export async function loadMarkedVhpReportInput(
       throw err;
     }),
 
-    db.$queryRaw<RawMasterRow[]>`
-      SELECT business_date::text AS business_date,
-             accounting_close_date::text AS accounting_close_date,
-             hotel_info, htparams, gl_departments, gl_fstypes, stores, suppliers,
-             fixed_assets, open_bills, resplan_12m,
-             h_rezept_count::int AS h_rezept_count,
-             inventory_articles_count::int AS inventory_articles_count
-      FROM public.vhp_report_master_snapshot
-      WHERE property_id = ${propertyId}::uuid
-      LIMIT 1
-    `.catch((err: unknown) => {
-      if (isMissingReportTableError(err)) return [] as RawMasterRow[];
-      throw err;
-    }),
-
     db.$queryRaw<RawPnlEntryRow[]>`
       SELECT period_month, entry_date::text AS entry_date, source_kind,
              jtype::int AS jtype, dept_no::int AS dept_no, dept_name,
@@ -434,21 +534,6 @@ export async function loadMarkedVhpReportInput(
       ORDER BY period_month ASC, entry_date ASC
     `.catch((err: unknown) => {
       if (isMissingReportTableError(err)) return [] as RawPnlEntryRow[];
-      throw err;
-    }),
-
-    db.$queryRaw<RawPnlStatusRow[]>`
-      SELECT period_month, status,
-             has_close_month, has_out_to_gl, has_jv_inv, has_rcv_to_gl, has_payroll,
-             accounting_close_date::text AS accounting_close_date,
-             inventory_gl_date::text AS inventory_gl_date,
-             rcv_gl_date::text AS rcv_gl_date,
-             data_through::text AS data_through
-      FROM public.vhp_pnl_month_status
-      WHERE property_id = ${propertyId}::uuid
-      ORDER BY period_month ASC
-    `.catch((err: unknown) => {
-      if (isMissingReportTableError(err)) return [] as RawPnlStatusRow[];
       throw err;
     }),
 
@@ -490,7 +575,28 @@ export async function loadMarkedVhpReportInput(
     `,
   ]);
 
-  const master = masterRows[0] ?? null;
+  // Bila belum ada COA pada daftar fiscalYears (mis. awal tahun baru sebelum Close Year melewati jeda > 1 tahun),
+  // muat dinamis dari max(fiscal_year) <= startYear agar COA & fsType tidak pernah kosong pada Januari.
+  let coaRows = initialCoaRows;
+  if (!coaRows.some((r) => Number(r.fiscal_year) === startYear) && coaRows.length === 0) {
+    coaRows = await db.$queryRaw<RawGlAccountRow[]>`
+      SELECT fiscal_year::int AS fiscal_year, fibukonto, account_name,
+             fs_type::int AS fs_type, dept_no::int AS dept_no, dept_name,
+             opening_balance::text AS opening_balance, actual_months
+      FROM public.vhp_report_gl_bs_accounts
+      WHERE property_id = ${propertyId}::uuid
+        AND fiscal_year = (
+          SELECT max(fiscal_year)
+          FROM public.vhp_report_gl_bs_accounts
+          WHERE property_id = ${propertyId}::uuid
+            AND fiscal_year <= ${startYear}::int
+        )
+      ORDER BY fiscal_year ASC, fibukonto ASC
+    `.catch((err: unknown) => {
+      if (isMissingReportTableError(err)) return [] as RawGlAccountRow[];
+      throw err;
+    });
+  }
 
   const dailyArchives: VhpDailyArchive[] = dailyRows.map((r) => ({
     reportDate: r.report_date.slice(0, 10),
@@ -512,7 +618,16 @@ export async function loadMarkedVhpReportInput(
 
   const coaByCode = new Map<string, VhpGlAccount>();
   for (const a of glAccounts) {
-    if (!coaByCode.has(a.fibukonto) || a.fiscalYear === endYear) {
+    const prev = coaByCode.get(a.fibukonto);
+    const prevYr = prev?.fiscalYear ?? -Infinity;
+    const nextYr = a.fiscalYear ?? -Infinity;
+    if (
+      !prev ||
+      nextYr === endYear ||
+      (prevYr !== endYear &&
+        ((nextYr <= endYear && prevYr > endYear) ||
+          ((nextYr <= endYear) === (prevYr <= endYear) && nextYr > prevYr)))
+    ) {
       coaByCode.set(a.fibukonto, a);
     }
   }
@@ -534,20 +649,6 @@ export async function loadMarkedVhpReportInput(
     description: v.description,
     debit: Number(v.debit) || 0,
     credit: Number(v.credit) || 0,
-  }));
-
-  const pnlMonthStatuses: VhpPnlMonthStatus[] = pnlStatusRows.map((s) => ({
-    periodMonth: s.period_month,
-    status: s.status as VhpPnlMonthStatus["status"],
-    hasCloseMonth: Boolean(s.has_close_month),
-    hasOutToGl: Boolean(s.has_out_to_gl),
-    hasJvInv: Boolean(s.has_jv_inv),
-    hasRcvToGl: Boolean(s.has_rcv_to_gl),
-    hasPayroll: Boolean(s.has_payroll),
-    accountingCloseDate: s.accounting_close_date ? s.accounting_close_date.slice(0, 10) : null,
-    inventoryGlDate: s.inventory_gl_date ? s.inventory_gl_date.slice(0, 10) : null,
-    rcvGlDate: s.rcv_gl_date ? s.rcv_gl_date.slice(0, 10) : null,
-    dataThrough: s.data_through ? s.data_through.slice(0, 10) : null,
   }));
 
   const pnlCurrentRows = buildPnlRowsForWindow(startDate, endDate, pnlRows, glMovements, coaByCode);
@@ -658,8 +759,21 @@ export async function loadMarkedVhpReportInput(
   }
 
   // YTD Pax hanya sah bila periode mencakup awal tahun (yearStart..endDate) dengan arsip rf=25 penuh.
-  // Jangan pernah menyalin pax 1 bulan sebagai YTD Pax.
-  const ytdHasFullRf25Pax = startDate === yearStart && periodHasRf25;
+  // Jangan pernah menyalin pax 1 bulan sebagai YTD Pax atau angka bulan Desember tahun sebelumnya ke YTD tahun baru.
+  const rf25YtdSegMap = new Map<string, { rooms: number; pax: number; lodging: number }>();
+  if (startDate < yearStart && periodHasRf25) {
+    for (const r of rf25PeriodRows) {
+      if (r.date < yearStart || r.date > endDate) continue;
+      const seg = r.segment.trim() || "UNASSIGNED";
+      const cur = rf25YtdSegMap.get(seg) ?? { rooms: 0, pax: 0, lodging: 0 };
+      cur.rooms += 1;
+      cur.pax += r.pax;
+      cur.lodging += r.rateLocal;
+      rf25YtdSegMap.set(seg, cur);
+    }
+  }
+  const ytdHasFullRf25Pax =
+    (startDate === yearStart && periodHasRf25) || (startDate < yearStart && rf25YtdSegMap.size > 0);
   const ytdSegMap = new Map<string, { rooms: number; pax: number | null; lodging: number }>();
   for (const r of foLodgingYtdRows) {
     const seg = r.segment.trim();
@@ -670,16 +784,31 @@ export async function loadMarkedVhpReportInput(
       lodging: Number(r.lodging) || 0,
     });
   }
-  for (const [seg, pv] of periodSegMap.entries()) {
-    const yv = ytdSegMap.get(seg);
-    if (!yv) {
-      ytdSegMap.set(seg, {
-        rooms: pv.rooms,
-        pax: ytdHasFullRf25Pax ? pv.pax : null,
-        lodging: pv.lodging,
-      });
-    } else if (ytdHasFullRf25Pax) {
-      yv.pax = pv.pax;
+  if (startDate >= yearStart) {
+    for (const [seg, pv] of periodSegMap.entries()) {
+      const yv = ytdSegMap.get(seg);
+      if (!yv) {
+        ytdSegMap.set(seg, {
+          rooms: pv.rooms,
+          pax: ytdHasFullRf25Pax ? pv.pax : null,
+          lodging: pv.lodging,
+        });
+      } else if (ytdHasFullRf25Pax) {
+        yv.pax = pv.pax;
+      }
+    }
+  } else if (periodHasRf25) {
+    for (const [seg, yFallback] of rf25YtdSegMap.entries()) {
+      const yv = ytdSegMap.get(seg);
+      if (!yv) {
+        ytdSegMap.set(seg, {
+          rooms: yFallback.rooms,
+          pax: yFallback.pax,
+          lodging: yFallback.lodging,
+        });
+      } else {
+        yv.pax = yFallback.pax;
+      }
     }
   }
 
@@ -814,11 +943,6 @@ export async function loadMarkedVhpReportInput(
     })
     .reduce((s, m) => s + m.debit, 0);
   const receivingTotalDebit = rcvGlJtype6Debit > 0.005 ? rcvGlJtype6Debit : receivingInventorySum + receivingFaSum;
-
-  const accountingCloseDate =
-    (master?.accounting_close_date ? master.accounting_close_date.slice(0, 10) : null) ??
-    pnlMonthStatuses.find((s) => s.accountingCloseDate)?.accountingCloseDate ??
-    null;
 
   return {
     startDate,

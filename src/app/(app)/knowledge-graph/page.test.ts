@@ -49,11 +49,11 @@ describe("KnowledgeGraphPage akses lintas seluruh username", () => {
     };
   });
 
-  it("mengalihkan akun khusus Data Sheets (devita) ke /data-sheets dan Direksi (owner/direksi) ke /", async () => {
+  it("mengalihkan akun khusus Data Sheets (devita) ke /data-sheets dan Direksi (direksi) ke /", async () => {
     state.user = { id: "u-devita", role: "staff", propertyId: "prop-1", propertyName: "Sanghyang", username: "devita" };
     await expect(KnowledgeGraphPage()).rejects.toThrow("NEXT_REDIRECT:/data-sheets");
 
-    for (const username of ["owner", "direksi"]) {
+    for (const username of ["direksi"]) {
       state.user = { id: `u-${username}`, role: "admin", propertyId: "prop-1", propertyName: "Sanghyang", username };
       await expect(KnowledgeGraphPage(), username).rejects.toThrow("NEXT_REDIRECT:/");
     }

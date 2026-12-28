@@ -241,7 +241,7 @@ describe("DataSheetsPage and SheetsDashboardTabs query tab sync", () => {
     expect(roTabs.props.canRequestWo, "gm").toBe(false);
     expect(roTabs.props.canViewWoHistory, "gm").toBe(true);
 
-    for (const username of ["owner", "direksi"]) {
+    for (const username of ["direksi"]) {
       authRuntime.redirects = [];
       authRuntime.user = { id: `u-${username}`, role: "staff", propertyId: "prop-1", username };
       await expect(DataSheetsPage({ searchParams: Promise.resolve({ tab: "hk" }) }), username).rejects.toThrow(
@@ -636,8 +636,8 @@ describe("DataSheetsPage and SheetsDashboardTabs query tab sync", () => {
     expect(pressedSemua).toEqual(["Main Store", "Semua"]);
   });
 
-  it("menjalankan mode read-only penuh untuk gm (fitur tampilan identik dengan Demon, tanpa mutasi) dan mengalihkan Direksi (owner/direksi) ke /", async () => {
-    for (const username of ["owner", "direksi"]) {
+  it("menjalankan mode read-only penuh untuk gm (fitur tampilan identik dengan Demon, tanpa mutasi) dan mengalihkan Direksi (direksi) ke /", async () => {
+    for (const username of ["direksi"]) {
       authRuntime.redirects = [];
       authRuntime.user = { id: `u-${username}`, role: "admin", propertyId: "prop-1", username };
       await expect(DataSheetsPage({ searchParams: Promise.resolve({ tab: "hk" }) }), username).rejects.toThrow(
@@ -1307,7 +1307,7 @@ describe("DataSheetsPage and SheetsDashboardTabs query tab sync", () => {
     expect(roTabs.props.readOnly, "gm").toBe(true);
     expect(roTabs.props.canEdit, "gm").toBe(false);
 
-    for (const direksiUser of ["owner", "direksi"]) {
+    for (const direksiUser of ["direksi"]) {
       authRuntime.redirects = [];
       authRuntime.user = { id: `u-${direksiUser}`, role: "viewer", propertyId: "prop-1", username: direksiUser };
       await expect(DataSheetsPage({ searchParams: Promise.resolve({ tab: "out-cogs" }) }), direksiUser).rejects.toThrow(
@@ -1404,9 +1404,9 @@ describe("DataSheetsPage and SheetsDashboardTabs query tab sync", () => {
       expect(tabs.props.missingCogsCount, username).toBe(3);
     }
 
-    // Direksi (owner/direksi) langsung dialihkan ke / tanpa membaca audit POS
+    // Direksi (direksi) langsung dialihkan ke / tanpa membaca audit POS
     mockPosAudit.getVhpPosDailyAuditSummary.mockClear();
-    for (const direksiUser of ["owner", "direksi"]) {
+    for (const direksiUser of ["direksi"]) {
       authRuntime.redirects = [];
       authRuntime.user = { id: `u-${direksiUser}`, role: "viewer", propertyId: "prop-1", username: direksiUser };
       await expect(

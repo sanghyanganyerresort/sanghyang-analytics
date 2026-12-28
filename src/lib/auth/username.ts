@@ -12,30 +12,33 @@ const EMAIL_BY_USERNAME: Record<string, string> = {
   demon: "demon@gmail.com",
 };
 
-/** Alias login satu arah agar ketikan `direksi` langsung masuk ke akun `owner@sanghyang-analytics.local`. */
-const LOGIN_ALIAS_TO_EMAIL: Record<string, string> = {
-  direksi: "owner@sanghyang-analytics.local",
-};
-
 const FALLBACK_DOMAIN = "sanghyang-analytics.local";
+
+/** Username yang telah dipensiunkan dan wajib ditolak fail-closed pada sesi, RBAC, maupun pembuatan akun baru. */
+export const RETIRED_USERNAMES: ReadonlySet<string> = new Set(["owner", "kukuh"]);
 
 export function usernameToEmail(username: string): string {
   const key = username.trim().toLowerCase();
   if (Object.hasOwn(EMAIL_BY_USERNAME, key)) return EMAIL_BY_USERNAME[key];
-  if (Object.hasOwn(LOGIN_ALIAS_TO_EMAIL, key)) return LOGIN_ALIAS_TO_EMAIL[key];
   return `${key}@${FALLBACK_DOMAIN}`;
 }
 
-/** True bila username terpetakan khusus di `EMAIL_BY_USERNAME` atau merupakan alias di `LOGIN_ALIAS_TO_EMAIL`. */
+/** True bila username atau email aplikasi kanonik mengarah ke akun yang sudah dipensiunkan (`owner`, `kukuh`). */
+export function isRetiredUsername(username: string): boolean {
+  const normalized = emailToUsername(username);
+  return RETIRED_USERNAMES.has(normalized);
+}
+
+/** True bila username terpetakan khusus di `EMAIL_BY_USERNAME` atau merupakan username pensiun (`RETIRED_USERNAMES`). */
 export function isReservedUsername(username: string): boolean {
   const key = username.trim().toLowerCase();
-  return Object.hasOwn(EMAIL_BY_USERNAME, key) || Object.hasOwn(LOGIN_ALIAS_TO_EMAIL, key);
+  return Object.hasOwn(EMAIL_BY_USERNAME, key) || RETIRED_USERNAMES.has(key);
 }
 
 /**
  * True hanya untuk email akun aplikasi kanonik:
  * alamat berada pada domain konvensi atau peta eksplisit, dan `usernameToEmail(emailToUsername(key)) === key`
- * sehingga akun bayangan non-kanonik (mis. `demon@sanghyang-analytics.local` atau `direksi@sanghyang-analytics.local`)
+ * sehingga akun bayangan non-kanonik (mis. `demon@sanghyang-analytics.local`)
  * selalu ditolak.
  */
 export function isAppAccount(email: string): boolean {

@@ -70,7 +70,7 @@ import { marketingAccess } from "@/lib/marketing/web";
 
 const PROP = "2e439433-e59f-4e56-93eb-32f6ee129bf1";
 
-describe("Guard halaman & API khusus Direksi (owner/direksi: hanya Dashboard / & Pengaturan ubah sandi)", () => {
+describe("Guard halaman & API khusus Direksi (direksi: hanya Dashboard / & Pengaturan ubah sandi)", () => {
   const prevMarketingProp = process.env.MARKETING_PROPERTY_ID;
 
   beforeEach(() => {
@@ -86,8 +86,8 @@ describe("Guard halaman & API khusus Direksi (owner/direksi: hanya Dashboard / &
     else process.env.MARKETING_PROPERTY_ID = prevMarketingProp;
   });
 
-  it("marketingAccess() menolak owner, direksi, dan devita dengan 403, serta meloloskan gm dan farras", async () => {
-    for (const denied of ["owner", "direksi", "devita"]) {
+  it("marketingAccess() menolak direksi dan devita dengan 403, serta meloloskan gm dan farras", async () => {
+    for (const denied of ["direksi", "devita"]) {
       state.user = { id: `u-${denied}`, role: "admin", propertyId: PROP, propertyName: "Sanghyang", username: denied };
       const res = await marketingAccess();
       expect(res?.status, denied).toBe(403);
@@ -100,7 +100,7 @@ describe("Guard halaman & API khusus Direksi (owner/direksi: hanya Dashboard / &
   });
 
   it("LaporanResortPage dan /laporan-resort/lihat mengalihkan/menolak Direksi dan devita, serta meloloskan gm", async () => {
-    for (const direksi of ["owner", "direksi"]) {
+    for (const direksi of ["direksi"]) {
       state.redirects = [];
       state.user = { id: `u-${direksi}`, role: "admin", propertyId: PROP, propertyName: "Sanghyang", username: direksi };
       await expect(LaporanResortPage(), direksi).rejects.toThrow("NEXT_REDIRECT:/");
@@ -120,7 +120,7 @@ describe("Guard halaman & API khusus Direksi (owner/direksi: hanya Dashboard / &
   });
 
   it("RiwayatPage mengalihkan Direksi ke / dan devita ke /data-sheets, serta tetap meloloskan gm", async () => {
-    for (const direksi of ["owner", "direksi"]) {
+    for (const direksi of ["direksi"]) {
       state.redirects = [];
       state.user = { id: `u-${direksi}`, role: "admin", propertyId: PROP, propertyName: "Sanghyang", username: direksi };
       await expect(RiwayatPage(), direksi).rejects.toThrow("NEXT_REDIRECT:/");
@@ -138,7 +138,7 @@ describe("Guard halaman & API khusus Direksi (owner/direksi: hanya Dashboard / &
   });
 
   it("getWeeklyMeetingData mengembalikan null untuk Direksi, tetapi listWeeklyMeetings tetap terbuka bagi Dashboard / Direksi", async () => {
-    for (const direksi of ["owner", "direksi"]) {
+    for (const direksi of ["direksi"]) {
       state.weeklyMeetingsQueryCalls = 0;
       state.user = { id: `u-${direksi}`, role: "viewer", propertyId: PROP, propertyName: "Sanghyang", username: direksi };
       expect(await getWeeklyMeetingData(), direksi).toBeNull();

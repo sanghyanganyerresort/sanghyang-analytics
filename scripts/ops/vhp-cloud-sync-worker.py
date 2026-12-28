@@ -1160,21 +1160,35 @@ def _sanitize_report_archive(raw: dict[str, Any]) -> dict[str, Any]:
             }
         )
 
+    raw_acct_close = str(raw.get("accounting_close_date") or "").strip()
+    raw_bdate = str(raw.get("business_date") or "").strip()
+    if raw.get("fiscal_year") is not None:
+        default_fiscal_year = int(raw["fiscal_year"])
+    elif len(raw_acct_close) >= 4 and raw_acct_close[:4].isdigit():
+        default_fiscal_year = int(raw_acct_close[:4])
+    elif len(raw_bdate) >= 4 and raw_bdate[:4].isdigit():
+        default_fiscal_year = int(raw_bdate[:4])
+    else:
+        today_wib_str, _ = _expected_night_audit_dates_wib()
+        default_fiscal_year = int(today_wib_str[:4])
+
     gl_bs_accounts = []
     for a in raw.get("gl_bs_accounts", []):
         fibu = str(a.get("fibukonto") or "").strip()
         if not fibu:
             continue
         actual_raw = a.get("actual_months") or []
+        raw_fy = a.get("fiscal_year")
+        raw_ob = a.get("opening_balance")
         gl_bs_accounts.append(
             {
-                "fiscal_year": int(a.get("fiscal_year") or 2026),
+                "fiscal_year": int(raw_fy) if raw_fy is not None else default_fiscal_year,
                 "fibukonto": fibu,
                 "account_name": str(a.get("account_name") or "").strip(),
                 "fs_type": int(a.get("fs_type") or 0),
                 "dept_no": int(a.get("dept_no") or 0),
                 "dept_name": str(a.get("dept_name") or "").strip(),
-                "opening_balance": round(float(a.get("opening_balance") or 0.0), 2),
+                "opening_balance": round(float(raw_ob), 2) if raw_ob is not None else None,
                 "actual_months": [round(float(x or 0.0), 2) for x in actual_raw[:12]],
             }
         )
@@ -1197,22 +1211,22 @@ def _sanitize_report_archive(raw: dict[str, Any]) -> dict[str, Any]:
             }
         )
 
-    gl_vouchers = []
+    gl_vouchers_by_key: dict[tuple[str, int], dict[str, Any]] = {}
     for v in raw.get("gl_vouchers", []):
-        dt = str(v.get("entry_date") or "").strip()
+        dt = str(v.get("entry_date") or "").strip()[:10]
         if not dt:
             continue
-        gl_vouchers.append(
-            {
-                "jnr": int(v.get("jnr") or 0),
-                "entry_date": dt,
-                "jtype": int(v.get("jtype") or 0),
-                "refno": str(v.get("refno") or "").strip(),
-                "description": str(v.get("description") or "").strip(),
-                "debit": round(float(v.get("debit") or 0.0), 2),
-                "credit": round(float(v.get("credit") or 0.0), 2),
-            }
-        )
+        jnr = int(v.get("jnr") or 0)
+        gl_vouchers_by_key[(dt, jnr)] = {
+            "jnr": jnr,
+            "entry_date": dt,
+            "jtype": int(v.get("jtype") or 0),
+            "refno": str(v.get("refno") or "").strip(),
+            "description": str(v.get("description") or "").strip(),
+            "debit": round(float(v.get("debit") or 0.0), 2),
+            "credit": round(float(v.get("credit") or 0.0), 2),
+        }
+    gl_vouchers = [gl_vouchers_by_key[k] for k in sorted(gl_vouchers_by_key.keys())]
 
     raw_master = raw.get("master_snapshot")
     master_snapshot: dict[str, Any] | None = None

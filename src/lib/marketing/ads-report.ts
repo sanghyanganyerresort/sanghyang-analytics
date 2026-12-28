@@ -33,17 +33,27 @@ export function dayOptions(now = new Date(), timezone = "Asia/Jakarta", count = 
   });
 }
 const isMonday = (d: string) => new Date(`${d}T00:00:00Z`).getUTCDay() === 1;
-/** "16–22 Nov", "27 Okt–2 Nov". */
+/** "16–22 Nov", "27 Okt–2 Nov", "28 Des 2026–3 Jan 2027". */
 export function weekLabel(p: Period): string {
-  const [, m1, d1] = p.since.split("-").map(Number) as [number, number, number];
-  const [, m2, d2] = p.until.split("-").map(Number) as [number, number, number];
+  const [y1, m1, d1] = p.since.split("-").map(Number) as [number, number, number];
+  const [y2, m2, d2] = p.until.split("-").map(Number) as [number, number, number];
+  if (y1 !== y2) return `${d1} ${SINGKAT[m1 - 1]} ${y1}–${d2} ${SINGKAT[m2 - 1]} ${y2}`;
   return m1 === m2 ? `${d1}–${d2} ${SINGKAT[m2 - 1]}` : `${d1} ${SINGKAT[m1 - 1]}–${d2} ${SINGKAT[m2 - 1]}`;
 }
 
-/** Months a report can pick, newest first: from January 2026 up to the month of yesterday. */
-export function monthOptions(now = new Date(), timezone = "Asia/Jakarta", from = "2026-01"): { value: string; label: string }[] {
+const ADS_MONTH_EPOCH = "2026-01";
+
+function defaultMonthOptionsFrom(now: Date, timezone: string): string {
+  const refYear = Number(addDays(todayIn(timezone, now), -1).slice(0, 4));
+  const candidate = `${refYear - 1}-01`;
+  return candidate < ADS_MONTH_EPOCH ? ADS_MONTH_EPOCH : candidate;
+}
+
+/** Months a report can pick, newest first: rolling 12–24 months (Jan of prior year, min 2026-01) up to yesterday's month. */
+export function monthOptions(now = new Date(), timezone = "Asia/Jakarta", from?: string): { value: string; label: string }[] {
+  const startMonth = from && MONTH.test(from) ? from : defaultMonthOptionsFrom(now, timezone);
   const out: { value: string; label: string }[] = [];
-  for (let m = addDays(todayIn(timezone, now), -1).slice(0, 7); m >= from; m = prevMonth(m)) out.push({ value: m, label: monthName(m) });
+  for (let m = addDays(todayIn(timezone, now), -1).slice(0, 7); m >= startMonth; m = prevMonth(m)) out.push({ value: m, label: monthName(m) });
   return out;
 }
 
@@ -53,7 +63,8 @@ export function weekOptions(now = new Date(), timezone = "Asia/Jakarta", count =
   let monday = weekPeriods(undefined, now, timezone).current.since;
   for (let i = 0; i < count; i++, monday = addDays(monday, -7)) {
     const p = { since: monday, until: addDays(monday, 6) };
-    out.push({ value: monday, label: `${weekLabel(p)} ${monday.slice(0, 4)}` });
+    const crossYear = p.since.slice(0, 4) !== p.until.slice(0, 4);
+    out.push({ value: monday, label: crossYear ? weekLabel(p) : `${weekLabel(p)} ${monday.slice(0, 4)}` });
   }
   return out;
 }
@@ -256,7 +267,12 @@ const wib = (iso: string) => {
   const d = new Date(Date.parse(iso) + 7 * 3_600_000);
   return `${d.getUTCDate()} ${SINGKAT[d.getUTCMonth()]} ${String(d.getUTCHours()).padStart(2, "0")}.${String(d.getUTCMinutes()).padStart(2, "0")}`;
 };
-const span = (a: string, b: string) => (a.slice(0, 7) === b.slice(0, 7) ? `${Number(a.slice(8, 10))}–${Number(b.slice(8, 10))} ${SINGKAT[Number(b.slice(5, 7)) - 1]}` : `${Number(a.slice(8, 10))} ${SINGKAT[Number(a.slice(5, 7)) - 1]}–${Number(b.slice(8, 10))} ${SINGKAT[Number(b.slice(5, 7)) - 1]}`);
+const span = (a: string, b: string) =>
+  a.slice(0, 4) !== b.slice(0, 4)
+    ? `${Number(a.slice(8, 10))} ${SINGKAT[Number(a.slice(5, 7)) - 1]} ${a.slice(0, 4)}–${Number(b.slice(8, 10))} ${SINGKAT[Number(b.slice(5, 7)) - 1]} ${b.slice(0, 4)}`
+    : a.slice(0, 7) === b.slice(0, 7)
+      ? `${Number(a.slice(8, 10))}–${Number(b.slice(8, 10))} ${SINGKAT[Number(b.slice(5, 7)) - 1]}`
+      : `${Number(a.slice(8, 10))} ${SINGKAT[Number(a.slice(5, 7)) - 1]}–${Number(b.slice(8, 10))} ${SINGKAT[Number(b.slice(5, 7)) - 1]}`;
 
 // ------------------------------------------------------------------ gabungkan ke laporan
 
@@ -269,7 +285,7 @@ export type AdsExtras = {
   wa?: { importedAt: string | null; curr: WaPeriod; prev: WaPeriod } | null;
   /** Google's own counts for the CS comparison line. */
   google: { chats: number; webClicks: number | null; cost: number; prevCost: number; perContact: number | null; prevPerContact: number | null; /** false when website clicks were tracked in only one period */ comparable: boolean };
-  /** True untuk akun baca-saja (gm/owner): catatan tidak mengarahkan ke form import. */
+  /** True untuk akun baca-saja (mis. gm): catatan tidak mengarahkan ke form import. */
   readOnly?: boolean;
 };
 

@@ -24,7 +24,7 @@ export const metadata = { title: "Riwayat MR" };
  * Riwayat Material Request (MR):
  * - Pemantau penuh (trian, awi, gm, hera, demon, farras, dan tim Engineering): seluruh MR lintas departemen.
  * - Staf departemen: MR buatan sendiri serta rekan satu divisi yang sama.
- * - Akun Marketing (fadil) dan Direksi (owner/direksi) tidak memiliki akses.
+ * - Akun Marketing (fadil) dan Direksi (direksi) tidak memiliki akses.
  */
 export default async function MaterialRequestsPage({
   searchParams,

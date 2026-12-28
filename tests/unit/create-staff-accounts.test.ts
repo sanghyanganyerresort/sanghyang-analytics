@@ -11,11 +11,13 @@ import {
 import { STAFF_ACCESS } from "../../src/lib/auth/capabilities";
 import { isReservedUsername, usernameToEmail } from "../../src/lib/auth/username";
 
-test("scripts/ops/create-staff-accounts.mjs membuat akun untuk setiap username di STAFF_ACCESS kecuali alias login direksi", () => {
+test("scripts/ops/create-staff-accounts.mjs membuat akun untuk setiap username di STAFF_ACCESS (direksi kanonik, tanpa kukuh maupun owner)", () => {
   assert.equal(STAFF_USERNAMES.includes("kukuh"), false, "kukuh tidak boleh ada lagi di STAFF_USERNAMES");
+  assert.equal(STAFF_USERNAMES.includes("owner"), false, "owner tidak boleh ada lagi di STAFF_USERNAMES");
+  assert.equal(STAFF_USERNAMES.includes("direksi"), true, "direksi wajib ada di STAFF_USERNAMES");
   assert.deepEqual(
     [...STAFF_USERNAMES].sort(),
-    [...STAFF_ACCESS.keys()].filter((u) => u !== "direksi").sort(),
+    [...STAFF_ACCESS.keys()].sort(),
   );
 });
 
@@ -36,10 +38,14 @@ test("scripts/ops/create-staff-accounts.mjs melewati akun yang sudah ada tanpa p
   assert.deepEqual(plan.reserved, []);
 });
 
-test("scripts/ops/create-staff-accounts.mjs memakai penjaga duplikat yang sama dengan createUser: username khusus tidak pernah dibuat", () => {
-  for (const username of ["demon", "direksi", "owner", "gita", "farras"]) {
+test("scripts/ops/create-staff-accounts.mjs memakai penjaga duplikat yang sama dengan createUser: username khusus & pensiun tidak pernah dibuat", () => {
+  for (const username of ["demon", "direksi", "owner", "kukuh", "gita", "farras"]) {
     assert.equal(scriptIsReserved(username), isReservedUsername(username), username);
   }
+  assert.equal(scriptIsReserved("owner"), true);
+  assert.equal(scriptIsReserved("kukuh"), true);
+  assert.equal(scriptIsReserved("direksi"), false);
+  assert.equal(emailForUsername("direksi"), "direksi@sanghyang-analytics.local");
   assert.equal(emailForUsername("direksi"), usernameToEmail("direksi"));
   // Akun bayangan demon@sanghyang-analytics.local tidak menghidupkan pembuatan akun demon kedua.
   const plan = planAccounts(["demon", "fo"], ["demon@sanghyang-analytics.local"]);

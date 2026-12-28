@@ -669,11 +669,58 @@ async function loadVhpCloudSyncForGraph(client: PrismaClient): Promise<VhpCloudL
 const pctRound1 = (num: number, den: number): number | null =>
   den > 0 ? Math.round(((num / den) * 100) * 10) / 10 : null;
 
+const YM_RE = /^(\d{4})-(\d{2})$/;
+
+/** Mengembalikan jendela 12 bulan bergulir inklusif yang berakhir pada `latestMonth` (`YYYY-MM`), melintasi batas tahun. */
+export function rolling12MonthWindow(latestMonth: string): { windowStartMonth: string; windowEndMonth: string } {
+  const m = YM_RE.exec(latestMonth);
+  if (!m) return { windowStartMonth: latestMonth, windowEndMonth: latestMonth };
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const startTotalMonths = year * 12 + (month - 1) - 11;
+  const startYear = Math.floor(startTotalMonths / 12);
+  const startMonth = (((startTotalMonths % 12) + 12) % 12) + 1;
+  return {
+    windowStartMonth: `${String(startYear).padStart(4, "0")}-${String(startMonth).padStart(2, "0")}`,
+    windowEndMonth: latestMonth,
+  };
+}
+
+/** Mengembalikan tanggal kalender terakhir (`YYYY-MM-DD`) untuk bulan `YYYY-MM`. */
+function lastDayOfMonthIso(ym: string): string {
+  const m = YM_RE.exec(ym);
+  if (!m) return `${ym}-28`;
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const lastDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  return `${m[1]}-${m[2]}-${String(lastDay).padStart(2, "0")}`;
+}
+
+/**
+ * Menentukan bulan aktif dan jendela 12 bulan bergulir P&L Knowledge Graph.
+ * Bila bulan berjalan pada `salesMaxDay` belum memiliki baris P&L (mis. 1–15 Jan tahun baru),
+ * fallback otomatis ke bulan terbaru yang benar-benar ada datanya (`latestPnlMonth`) agar
+ * ringkasan P&L KG, AI Grounding, dan PDF Rapat Senin tidak pernah kosong atau kehilangan histori 12 bulan.
+ */
+export function resolveRollingPnlPeriod(
+  salesMaxDay: string,
+  latestPnlMonth: string | null,
+): { activeFromMonth: string; start: string; end: string; windowStartMonth: string } | null {
+  if (!latestPnlMonth || !YM_RE.test(latestPnlMonth)) return null;
+  const salesMonth = salesMaxDay.slice(0, 7);
+  const activeFromMonth = latestPnlMonth < salesMonth ? latestPnlMonth : salesMonth;
+  const start = `${activeFromMonth}-01`;
+  const activeMonthEnd = lastDayOfMonthIso(activeFromMonth);
+  const end = activeFromMonth === salesMonth ? salesMaxDay : activeMonthEnd < salesMaxDay ? activeMonthEnd : salesMaxDay;
+  const { windowStartMonth } = rolling12MonthWindow(activeFromMonth);
+  return { activeFromMonth, start, end, windowStartMonth };
+}
+
 /**
  * Menghitung ringkasan status tutup buku & margin/komposisi P&L VHP (100% dalam rasio persen, 0 nominal rupiah).
  * Semua angka rupiah diselesaikan di sini dan langsung dibuang sebelum keluar fungsi.
  */
-async function loadPnlSummaryForGraph(
+export async function loadPnlSummaryForGraph(
   client: PrismaClient,
   asOfDate: Date | null,
 ): Promise<VhpPnlNonRupiahSummary | null> {
@@ -692,12 +739,28 @@ async function loadPnlSummaryForGraph(
           FROM public.weekly_sales_lines
           WHERE property_id = ${propertyId}::uuid
         `;
-    const end = bound?.max_day?.slice(0, 10);
-    if (!end) return null;
-    const start = `${end.slice(0, 7)}-01`;
-    const year = end.slice(0, 4);
-    const yearStartMonth = `${year}-01`;
-    const activeFromMonth = start.slice(0, 7);
+    const salesMaxDay = bound?.max_day?.slice(0, 10);
+    if (!salesMaxDay) return null;
+    const salesMonth = salesMaxDay.slice(0, 7);
+
+    const [pnlBound] = await client.$queryRaw<{ latest_month: string | null }[]>`
+      SELECT max(period_month) AS latest_month
+      FROM (
+        SELECT period_month
+        FROM public.vhp_pnl_month_status
+        WHERE property_id = ${propertyId}::uuid
+          AND period_month <= ${salesMonth}
+        UNION ALL
+        SELECT period_month
+        FROM public.vhp_pnl_entries
+        WHERE property_id = ${propertyId}::uuid
+          AND period_month <= ${salesMonth}
+      ) pnl_months
+    `;
+
+    const resolvedPeriod = resolveRollingPnlPeriod(salesMaxDay, pnlBound?.latest_month ?? null);
+    if (!resolvedPeriod) return null;
+    const { activeFromMonth, start, end, windowStartMonth } = resolvedPeriod;
 
     const [rawEntries, rawStatuses, histMonthGopRows, dailySalesRows, purchaseRows, nettMetricRows] = await Promise.all([
       client.$queryRaw<
@@ -747,7 +810,7 @@ async function loadPnlSummaryForGraph(
                data_through::text AS data_through
         FROM public.vhp_pnl_month_status
         WHERE property_id = ${propertyId}::uuid
-          AND period_month >= ${yearStartMonth}
+          AND period_month >= ${windowStartMonth}
           AND period_month <= ${activeFromMonth}
         ORDER BY period_month ASC
       `,
@@ -760,7 +823,7 @@ async function loadPnlSummaryForGraph(
         JOIN public.vhp_pnl_month_status ms
           ON ms.property_id = e.property_id AND ms.period_month = e.period_month
         WHERE e.property_id = ${propertyId}::uuid
-          AND e.period_month >= ${yearStartMonth}
+          AND e.period_month >= ${windowStartMonth}
           AND e.period_month < ${activeFromMonth}
           AND (
             (ms.has_close_month AND e.source_kind = 'closed_gl')

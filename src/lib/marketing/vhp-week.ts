@@ -86,7 +86,8 @@ export function averageWeek(range: VhpWeek) {
   const weeks = s.available ? days(range.period.since, end) / 7 : 0;
   const by = weeks || 1;
   const perSegment = Object.fromEntries(range.segments.map((x) => [x.segment, room(x) / by]));
-  return { weeks, fit: scale(s.fit, by), walkIn: scale(s.walkIn, by), fitTa: scale(s.fitTa, by), other: scale(s.other, by), roomRevenue: s.roomRevenue / by, guestRevenue: s.guestRevenue / by, roomNights: s.roomNights / by, perSegment };
+  const sinceYear = range.period.since.slice(0, 4);
+  return { sinceYear, weeks, fit: scale(s.fit, by), walkIn: scale(s.walkIn, by), fitTa: scale(s.fitTa, by), other: scale(s.other, by), roomRevenue: s.roomRevenue / by, guestRevenue: s.guestRevenue / by, roomNights: s.roomNights / by, perSegment };
 }
 
 export type AdsWeek = { cost: number };
@@ -96,14 +97,17 @@ const num = (v: number) => v.toLocaleString("id-ID", { maximumFractionDigits: 1 
 const pct = (v: number) => `${v.toLocaleString("id-ID", { maximumFractionDigits: 1 })}%`;
 const tanggal = (d: string) => new Date(`${d}T00:00:00Z`).toLocaleDateString("id-ID", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
 
+type AverageWeekInput = Omit<ReturnType<typeof averageWeek>, "sinceYear"> & { sinceYear?: string };
+
 /** The VHP group, the per-segment table and the caveats for one report week. */
-export function vhpSection(curr: VhpWeek, prev: VhpWeek, avg: ReturnType<typeof averageWeek>, ads: { curr: AdsWeek; prev: AdsWeek }) {
+export function vhpSection(curr: VhpWeek, prev: VhpWeek, avg: AverageWeekInput, ads: { curr: AdsWeek; prev: AdsWeek }) {
   const a = summarizeVhpWeek(curr);
   const b = summarizeVhpWeek(prev);
   const on = (s: typeof a, v: number | null) => (s.available ? v : null);
-  const about = (who: string, mean: number) => (avg.weeks > 0 ? `${who}. Rata-rata per minggu sejak Jan: ${rp(mean)}` : who);
+  const avgSinceLabel = avg.sinceYear ? `Jan ${avg.sinceYear}` : "Jan";
+  const about = (who: string, mean: number) => (avg.weeks > 0 ? `${who}. Rata-rata per minggu sejak ${avgSinceLabel}: ${rp(mean)}` : who);
   // A period VHP has not finished yet against a finished one would read as a drop that is not there.
-  const partial = a.available && !a.complete;
+  const partial = (a.available && !a.complete) || (b.available && !b.complete);
   const pair = (x: number | null, y: number | null) => ({ curr: on(a, x), prev: partial ? null : on(b, y), ...(partial ? { empty: "tidak setara" } : {}) });
   const both = (f: (s: typeof a) => number) => pair(f(a), f(b));
   const stay = (f: (o: Occupancy) => number | null) => pair(curr.stay ? f(curr.stay) : null, prev.stay ? f(prev.stay) : null);
@@ -125,7 +129,7 @@ export function vhpSection(curr: VhpWeek, prev: VhpWeek, avg: ReturnType<typeof 
   const perNight = (x: SegmentRow) => (x.roomNights > 0 ? rp(room(x) / x.roomNights) : "–");
   const detail: DetailTable = {
     title: "Revenue kamar per jenis tamu (periode ini)",
-    head: ["Jenis tamu (kode VHP)", "Revenue kamar", "Porsi", "Malam kamar", "Harga rata-rata per malam", "Rata-rata per minggu sejak Jan"],
+    head: ["Jenis tamu (kode VHP)", "Revenue kamar", "Porsi", "Malam kamar", "Harga rata-rata per malam", `Rata-rata per minggu sejak ${avgSinceLabel}`],
     rows: a.available
       ? [
           ...sorted.map((x) => [x.segment, rp(room(x)), share(room(x)), num(x.roomNights), perNight(x), avg.weeks > 0 ? rp(avg.perSegment[x.segment] ?? 0) : "–"]),

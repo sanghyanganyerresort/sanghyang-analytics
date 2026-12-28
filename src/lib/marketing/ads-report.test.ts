@@ -45,10 +45,26 @@ test("dropdowns: bulan A vs bulan B and pekan A vs pekan B, both cut to the same
   assert.deepEqual(w.labels, { prev: "Pekan 19–25 Okt", curr: "Pekan 16–22 Nov" });
   assert.throws(() => reportPeriods({ mode: "minggu", pekan: "2026-11-17" }, sun), /Senin|belum selesai/);
   assert.equal(weekLabel({ since: "2026-10-26", until: "2026-11-01" }), "26 Okt–1 Nov");
+  assert.equal(weekLabel({ since: "2026-12-28", until: "2027-01-03" }), "28 Des 2026–3 Jan 2027");
 
   assert.deepEqual(monthOptions(sun).slice(0, 2), [{ value: "2026-11", label: "November 2026" }, { value: "2026-10", label: "Oktober 2026" }]);
   assert.equal(monthOptions(sun).at(-1)?.value, "2026-01");
+  // Baseline dinamis pada 2027–2035+: tetap ringkas 12–24 bulan (Jan tahun lalu, minimal 2026-01), sambil menerima argumen from eksplisit
+  assert.equal(monthOptions(new Date("2027-01-05T05:00:00Z")).at(-1)?.value, "2026-01");
+  assert.equal(monthOptions(new Date("2027-01-05T05:00:00Z")).length, 13);
+  assert.equal(monthOptions(new Date("2028-01-02T05:00:00Z")).at(-1)?.value, "2027-01");
+  assert.equal(monthOptions(new Date("2028-01-02T05:00:00Z")).length, 13);
+  assert.equal(monthOptions(new Date("2030-06-15T05:00:00Z")).at(-1)?.value, "2029-01");
+  assert.equal(monthOptions(new Date("2030-06-15T05:00:00Z")).length, 18);
+  assert.equal(monthOptions(new Date("2035-11-20T05:00:00Z")).at(-1)?.value, "2034-01");
+  assert.equal(monthOptions(new Date("2035-11-20T05:00:00Z")).length, 23);
+  assert.equal(monthOptions(new Date("2030-06-15T05:00:00Z"), "Asia/Jakarta", "2026-01").at(-1)?.value, "2026-01");
   assert.deepEqual(weekOptions(sun, "Asia/Jakarta", 2), [{ value: "2026-11-09", label: "9–15 Nov 2026" }, { value: "2026-11-02", label: "2–8 Nov 2026" }], "only finished weeks");
+  assert.deepEqual(
+    weekOptions(new Date("2027-01-05T03:00:00Z"), "Asia/Jakarta", 2),
+    [{ value: "2026-12-28", label: "28 Des 2026–3 Jan 2027" }, { value: "2026-12-21", label: "21–27 Des 2026" }],
+    "cross-year week shows both years without duplicate year suffix",
+  );
 });
 
 test("Harian uses the same report: yesterday vs the same weekday a week earlier, or two chosen days (owner, 23 Nov)", () => {

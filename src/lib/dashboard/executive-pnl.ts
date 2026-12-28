@@ -413,6 +413,30 @@ function isFullSingleMonth(start: string, end: string): boolean {
 }
 
 /**
+ * Jendela 12 bulan bergulir (rolling 12 months) yang berakhir di bulan tanggal `endDate`
+ * (mis. `2027-01-05` -> `2026-02` s.d. `2027-01`; `2026-12-31` -> `2026-01` s.d. `2026-12`).
+ * Dipakai khusus untuk grafik tren bulanan Direksi tanpa mencampur angka YTD antar tahun fiskal.
+ */
+export function rolling12MonthWindow(endDate: string): {
+  startMonth: string;
+  endMonth: string;
+  startDate: string;
+  endDate: string;
+} {
+  const endMonth = endDate.slice(0, 7);
+  const y = Number(endMonth.slice(0, 4));
+  const m = Number(endMonth.slice(5, 7));
+  const startDt = new Date(Date.UTC(y, m - 1 - 11, 1));
+  const startMonth = `${startDt.getUTCFullYear()}-${String(startDt.getUTCMonth() + 1).padStart(2, "0")}`;
+  return {
+    startMonth,
+    endMonth,
+    startDate: `${startMonth}-01`,
+    endDate: monthEndIso(endMonth),
+  };
+}
+
+/**
  * Periode pembanding P&L: bila [start, end] adalah satu bulan kalender penuh (mis. 1–30 Nov atau 1–28 Feb),
  * bandingkan ke bulan kalender penuh sebelumnya (1–31 Okt atau 1–31 Jan) agar tidak memotong tanggal 31
  * dan tidak memprorata bulan tutup buku GL; selain itu ikuti tanggal sama bulan lalu (`samePeriodLastMonth`).
@@ -1408,7 +1432,7 @@ function buildMonthlySeries(
   sortedMonths: string[],
   input: BuildExecutivePnlInput,
   statusMap: Map<string, PnlMonthStatusRow>,
-  latestDailyDate: string | null,
+  latestDailyByMonth: Map<string, string>,
   includeProvisional: boolean,
 ): ExecutivePnlMonthlyPoint[] {
   return sortedMonths.map((ym) => {
@@ -1425,12 +1449,11 @@ function buildMonthlySeries(
       }
     }
     const status = ms?.status ?? (evaluated.acc.usedClosedGl ? "closed_gl" : "live_provisional");
+    const monthDailyMax = latestDailyByMonth.get(ym) ?? null;
     const lastDayInMonth =
       ms?.data_through && ms.data_through.startsWith(ym)
         ? ms.data_through
-        : latestDailyDate && latestDailyDate.startsWith(ym)
-          ? latestDailyDate
-          : mEnd;
+        : monthDailyMax ?? mEnd;
     const complete = status === "closed_gl" || lastDayInMonth >= mEnd;
     const isFinalGl = status === "closed_gl" || status === "gl_with_inv";
     return {
@@ -1615,27 +1638,35 @@ export function buildExecutivePnl(input: BuildExecutivePnlInput): ExecutivePnlPa
   const glCurrent = evaluateRange(input.start, input.end, input, statusMap, false);
   const glPrevEval = evaluateRange(input.prevStart, input.prevEnd, input, statusMap, false);
 
-  // Bangun seri 12 bulan untuk tahun aktif (berdasarkan tanggal akhir periode terpilih).
-  const activeYear = input.end.slice(0, 4);
+  // Bangun seri 12 bulan bergulir (rolling 12 months) sampai bulan aktif agar Januari tidak menyusut
+  // menjadi 1 batang, sambil tetap menjaga angka periode/YTD `totals` murni di [input.start, input.end].
+  const rolling = rolling12MonthWindow(input.end);
+  const inRolling = (ym: string) => ym >= rolling.startMonth && ym <= rolling.endMonth;
   const seenMonths = new Set<string>();
   for (const ms of input.monthStatuses) {
-    if (ms.period_month.startsWith(activeYear)) seenMonths.add(ms.period_month);
+    if (inRolling(ms.period_month)) seenMonths.add(ms.period_month);
+  }
+  for (const e of input.pnlEntries) {
+    if (inRolling(e.period_month)) seenMonths.add(e.period_month);
   }
   for (const r of input.monthlyOutletRevenue) {
-    if (r.date.startsWith(activeYear)) seenMonths.add(r.date.slice(0, 7));
+    const ym = r.date.slice(0, 7);
+    if (inRolling(ym)) seenMonths.add(ym);
   }
+  const latestDailyByMonth = new Map<string, string>();
+  let latestDailyDate: string | null = null;
   for (const r of input.dailyRevenue) {
-    if (r.date.startsWith(activeYear)) seenMonths.add(r.date.slice(0, 7));
+    const ym = r.date.slice(0, 7);
+    if (inRolling(ym)) seenMonths.add(ym);
+    const prevMax = latestDailyByMonth.get(ym);
+    if (!prevMax || r.date > prevMax) latestDailyByMonth.set(ym, r.date);
+    if (latestDailyDate === null || r.date > latestDailyDate) latestDailyDate = r.date;
   }
-  seenMonths.add(input.end.slice(0, 7));
+  seenMonths.add(rolling.endMonth);
 
   const sortedMonths = [...seenMonths].sort();
-  const latestDailyDate = input.dailyRevenue.reduce<string | null>(
-    (mx, r) => (mx === null || r.date > mx ? r.date : mx),
-    null,
-  );
 
-  const monthlySeries = buildMonthlySeries(sortedMonths, input, statusMap, latestDailyDate, true);
+  const monthlySeries = buildMonthlySeries(sortedMonths, input, statusMap, latestDailyByMonth, true);
 
   // Hitung jembatan rekonsiliasi secara langsung dari selisih Live - GL agar seluruh identitas tie-out selalu tepat Rp 0.
   const provisionalPreGlRevenue = round2(current.totals.operatingRevenue - glCurrent.totals.operatingRevenue);
@@ -1683,7 +1714,7 @@ export function buildExecutivePnl(input: BuildExecutivePnlInput): ExecutivePnlPa
           previous: buildPreviousSummary(input.prevStart, input.prevEnd, glPrevEval),
           divisions: glCurrent.divisions,
           undistributed: glCurrent.undistributed,
-          monthlySeries: buildMonthlySeries(sortedMonths, input, statusMap, latestDailyDate, false),
+          monthlySeries: buildMonthlySeries(sortedMonths, input, statusMap, latestDailyByMonth, false),
           dailySeries: buildDailySeries(input, statusMap, false, 0),
           costBreakdownRows: glCurrent.costBreakdownRows,
         }

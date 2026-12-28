@@ -33,7 +33,7 @@ describe("GET /laporan-resort/lihat error sanitization & security headers", () =
     expect(unauth.headers.get("x-content-type-options")).toBe("nosniff");
     expect(unauth.headers.get("x-robots-tag")).toContain("noindex");
 
-    state.user = { id: "u-2", username: "owner", propertyId: "prop-1", role: "staff" };
+    state.user = { id: "u-2", username: "direksi", propertyId: "prop-1", role: "staff" };
     const forbidden = await GET(new Request("http://localhost:3001/laporan-resort/lihat"));
     expect(forbidden.status).toBe(403);
     expect(forbidden.headers.get("x-robots-tag")).toContain("noindex");

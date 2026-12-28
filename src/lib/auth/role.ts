@@ -1,7 +1,7 @@
 import "server-only";
 import { cache } from "react";
 import { createClient } from "@/lib/supabase/server";
-import { emailToUsername } from "@/lib/auth/username";
+import { emailToUsername, isRetiredUsername } from "@/lib/auth/username";
 
 type ProfileRow = { role: string; property_id: string | null; properties: { name: string } | null };
 
@@ -33,6 +33,11 @@ export const currentUser = cache(async (): Promise<{ id: string; role: string; p
     return null;
   }
   const user = { id: claims.sub, email: typeof claims.email === "string" ? claims.email : "" };
+  const username = emailToUsername(user.email ?? "");
+  // Tutup celah JWT lama pasca cutover: akun pensiun (owner, kukuh) langsung dianggap sesi tidak sah.
+  if (isRetiredUsername(username)) {
+    return null;
+  }
 
   // properties(name) is embedded here (not a separate query) so showing the
   // resort name in the sidebar costs zero extra round-trips.
@@ -43,7 +48,7 @@ export const currentUser = cache(async (): Promise<{ id: string; role: string; p
     role: profile?.role ?? "staff",
     propertyId: profile?.property_id ?? null,
     propertyName: profile?.properties?.name ?? null,
-    username: emailToUsername(user.email ?? ""),
+    username,
   };
 });
 

@@ -406,9 +406,9 @@ describe("engineering server actions: penjagaan logika dan OCC", () => {
     expect(state.uploadCalled).toBe(false);
   });
 
-  it("akun baca-saja (gm, owner, direksi) tidak bisa membuat WO walau hak Engineering terbaca terbuka", async () => {
+  it("akun baca-saja (gm, direksi) tidak bisa membuat WO walau hak Engineering terbaca terbuka", async () => {
     state.canCreateWo = true;
-    for (const username of ["gm", "owner", "direksi"]) {
+    for (const username of ["gm", "direksi"]) {
       state.user = { id: `u-${username}`, username, role: "admin", propertyId: "2e439433-e59f-4e56-93eb-32f6ee129bf1", propertyName: "Sanghyang" };
       const res = await createEngJob("wo", { jobDate: "2026-12-04", department: "ROOM", location: "101", title: "AC bocor", classification: "normal" });
       expect(res.ok, username).toBe(false);

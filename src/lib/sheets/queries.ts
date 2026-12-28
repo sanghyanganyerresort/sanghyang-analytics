@@ -17,6 +17,7 @@ import {
   computeOutgoingDay1To8Discrepancies,
   isWebStockStore,
   monthEndIso,
+  previousPeriodMonthIso,
   type OutgoingCompareRow,
   type OutgoingDay1To8Discrepancy,
   type StagedVhpTransferRow,
@@ -276,145 +277,157 @@ function isMissing0112Schema(err: { code?: string | null; message?: string | nul
   );
 }
 
-/** Items of one stock store ("hk" unless asked); every store lives in the sheet_hk_* tables (migration 0088). */
-export const getHkItems = cache(async (propertyId: string, store: StockStore = "hk"): Promise<HkItemRow[]> =>
+export interface StoreWebMetaOptions {
+  /** Batasi itemVersions, kunci opname/harga, dan movementNotes hanya untuk 1 bulan agar ukuran cache tetap O(1). */
+  periodMonth?: string | null;
+  /** True untuk membaca hanya metadata bulan (`sheet_hk_months`) tanpa memindai item/movement (< 10 KB untuk 10 tahun). */
+  monthsOnly?: boolean;
+}
+
+/** Membaca daftar bulan ringan (`YYYY-MM-01`, terurut naik) untuk 1 gudang stok agar dropdown bulan tidak pernah memindai seluruh baris transaksi. */
+export const getStoreMonths = cache(async (propertyId: string, store: StockStore = "hk"): Promise<string[]> =>
   withPropertySupabaseCache({
     propertyId,
-    keyParts: ["sheets-hk-items", store],
+    keyParts: ["sheets-store-months-v1", store],
     tags: [CACHE_TAGS.sheets(propertyId)],
     revalidate: CACHE_TTL.sheets,
     query: async (supabase) => {
-      const wipCols =
-        "period_month, row_no, item_code, item_name, unit, item_section, wip_recipe_no, stock_awal, total_in, total_transfer_in, total_out, total_transfer_out, stock_akhir, average_price, stock_value";
-      const fullCols =
-        "period_month, row_no, item_code, item_name, unit, stock_awal, total_in, total_transfer_in, total_out, total_transfer_out, stock_akhir, average_price, stock_value";
-      const legacyCols =
-        "period_month, row_no, item_code, item_name, unit, stock_awal, total_in, total_out, stock_akhir, average_price, stock_value";
-
-      let activeCols = wipCols;
-      let first = await supabase
-        .from("sheet_hk_items")
-        .select(activeCols, { count: "exact" })
-        .eq("property_id", propertyId)
-        .eq("store", store)
-        .order("period_month", { ascending: true })
-        .order("row_no", { ascending: true, nullsFirst: false })
-        .order("id", { ascending: true })
-        .range(0, PAGE - 1);
-
-      if (first.error && isMissing0112Schema(first.error)) {
-        activeCols = fullCols;
-        first = await supabase
-          .from("sheet_hk_items")
-          .select(activeCols, { count: "exact" })
+      const rows = await fetchPaged<{ period_month: string }>("Daftar bulan stok", (from, to) =>
+        supabase
+          .from("sheet_hk_months")
+          .select("period_month", { count: "exact" })
           .eq("property_id", propertyId)
           .eq("store", store)
           .order("period_month", { ascending: true })
-          .order("row_no", { ascending: true, nullsFirst: false })
-          .order("id", { ascending: true })
-          .range(0, PAGE - 1);
-      }
-
-      if (first.error) {
-        if (isMissing0112Schema(first.error)) {
-          return fetchPaged<HkItemRow>("Item HK", (from, to) =>
-            supabase
-              .from("sheet_hk_items")
-              .select(legacyCols, { count: "exact" })
-              .eq("property_id", propertyId)
-              .eq("store", store)
-              .order("period_month", { ascending: true })
-              .order("row_no", { ascending: true, nullsFirst: false })
-              .order("id", { ascending: true })
-              .range(from, to),
-          );
-        }
-        fail("Item HK", first.error.message);
-      }
-
-      const all = [...((first.data ?? []) as unknown as HkItemRow[])];
-      const total = first.count ?? all.length;
-      if (all.length < PAGE || total <= PAGE) return all;
-
-      const rest = await Promise.all(
-        Array.from({ length: Math.ceil(total / PAGE) - 1 }, (_, i) =>
-          supabase
-            .from("sheet_hk_items")
-            .select(activeCols)
-            .eq("property_id", propertyId)
-            .eq("store", store)
-            .order("period_month", { ascending: true })
-            .order("row_no", { ascending: true, nullsFirst: false })
-            .order("id", { ascending: true })
-            .range((i + 1) * PAGE, (i + 2) * PAGE - 1),
-        ),
+          .range(from, to),
       );
-      for (const r of rest) {
-        if (r.error) fail("Item HK", r.error.message);
-        all.push(...((r.data ?? []) as unknown as HkItemRow[]));
-      }
-      return all;
+      return [...new Set(rows.map((r) => String(r.period_month ?? "").slice(0, 10)).filter((m) => /^\d{4}-\d{2}-01$/.test(m)))].sort();
     },
   }),
 );
 
-/** A month of daily movements can pass PostgREST's 1000-row page; fetch remaining pages in parallel using exact count. */
-export const getHkMovements = cache(async (propertyId: string, store: StockStore = "hk"): Promise<HkMovementRow[]> =>
-  withPropertySupabaseCache({
-    propertyId,
-    keyParts: ["sheets-hk-movements", store],
-    tags: [CACHE_TAGS.sheets(propertyId)],
-    revalidate: CACHE_TTL.sheets,
-    query: async (supabase) => {
-      const fullCols =
-        "id, period_month, movement_date, item_code, day, qty_in, qty_out, location, movement_kind, transfer_id, counterparty_store, vhp_doc_no, vhp_delivery_note, vhp_supplier, reconciled_by_movement_id";
-      const legacyCols = "id, period_month, movement_date, item_code, day, qty_in, qty_out, location";
+/** Items of one stock store ("hk" unless asked); pass `periodMonth` (`YYYY-MM-01`) to keep cache entries O(1) across years. */
+export const getHkItems = cache(
+  async (propertyId: string, store: StockStore = "hk", periodMonth?: string | null): Promise<HkItemRow[]> => {
+    const normalizedMonth = periodMonth && /^\d{4}-\d{2}-01$/.test(periodMonth) ? periodMonth : null;
+    return withPropertySupabaseCache({
+      propertyId,
+      keyParts: normalizedMonth ? ["sheets-hk-items-v2", store, normalizedMonth] : ["sheets-hk-items", store],
+      tags: [CACHE_TAGS.sheets(propertyId)],
+      revalidate: CACHE_TTL.sheets,
+      query: async (supabase) => {
+        const wipCols =
+          "period_month, row_no, item_code, item_name, unit, item_section, wip_recipe_no, stock_awal, total_in, total_transfer_in, total_out, total_transfer_out, stock_akhir, average_price, stock_value";
+        const fullCols =
+          "period_month, row_no, item_code, item_name, unit, stock_awal, total_in, total_transfer_in, total_out, total_transfer_out, stock_akhir, average_price, stock_value";
+        const legacyCols =
+          "period_month, row_no, item_code, item_name, unit, stock_awal, total_in, total_out, stock_akhir, average_price, stock_value";
 
-      const first = await supabase
-        .from("sheet_hk_movements")
-        .select(fullCols, { count: "exact" })
-        .eq("property_id", propertyId)
-        .eq("store", store)
-        .order("id", { ascending: true })
-        .range(0, PAGE - 1);
-
-      if (first.error) {
-        if (isMissing0112Schema(first.error)) {
-          return fetchPaged<HkMovementRow>("Pergerakan HK", (from, to) =>
-            supabase
-              .from("sheet_hk_movements")
-              .select(legacyCols, { count: "exact" })
-              .eq("property_id", propertyId)
-              .eq("store", store)
-              .order("id", { ascending: true })
-              .range(from, to),
-          );
-        }
-        fail("Pergerakan HK", first.error.message);
-      }
-
-      const all = [...((first.data ?? []) as HkMovementRow[])];
-      const total = first.count ?? all.length;
-      if (all.length < PAGE || total <= PAGE) return all;
-
-      const rest = await Promise.all(
-        Array.from({ length: Math.ceil(total / PAGE) - 1 }, (_, i) =>
-          supabase
-            .from("sheet_hk_movements")
-            .select(fullCols)
+        const buildItemsQuery = (cols: string, withCount: boolean) => {
+          let q = supabase
+            .from("sheet_hk_items")
+            .select(cols, withCount ? { count: "exact" } : undefined)
             .eq("property_id", propertyId)
-            .eq("store", store)
-            .order("id", { ascending: true })
-            .range((i + 1) * PAGE, (i + 2) * PAGE - 1),
-        ),
-      );
-      for (const r of rest) {
-        if (r.error) fail("Pergerakan HK", r.error.message);
-        all.push(...((r.data ?? []) as HkMovementRow[]));
-      }
-      return all;
-    },
-  }),
+            .eq("store", store);
+          if (normalizedMonth) {
+            q = q.eq("period_month", normalizedMonth);
+          }
+          return q
+            .order("period_month", { ascending: true })
+            .order("row_no", { ascending: true, nullsFirst: false })
+            .order("id", { ascending: true });
+        };
+
+        let activeCols = wipCols;
+        let first = await buildItemsQuery(activeCols, true).range(0, PAGE - 1);
+
+        if (first.error && isMissing0112Schema(first.error)) {
+          activeCols = fullCols;
+          first = await buildItemsQuery(activeCols, true).range(0, PAGE - 1);
+        }
+
+        if (first.error) {
+          if (isMissing0112Schema(first.error)) {
+            return fetchPaged<HkItemRow>("Item HK", (from, to) =>
+              buildItemsQuery(legacyCols, true).range(from, to),
+            );
+          }
+          fail("Item HK", first.error.message);
+        }
+
+        const all = [...((first.data ?? []) as unknown as HkItemRow[])];
+        const total = first.count ?? all.length;
+        if (all.length < PAGE || total <= PAGE) return all;
+
+        const rest = await Promise.all(
+          Array.from({ length: Math.ceil(total / PAGE) - 1 }, (_, i) =>
+            buildItemsQuery(activeCols, false).range((i + 1) * PAGE, (i + 2) * PAGE - 1),
+          ),
+        );
+        for (const r of rest) {
+          if (r.error) fail("Item HK", r.error.message);
+          all.push(...((r.data ?? []) as unknown as HkItemRow[]));
+        }
+        return all;
+      },
+    });
+  },
+);
+
+/** A month of daily movements can pass PostgREST's 1000-row page; pass `periodMonth` (`YYYY-MM-01`) to keep cache entries O(1) across years. */
+export const getHkMovements = cache(
+  async (propertyId: string, store: StockStore = "hk", periodMonth?: string | null): Promise<HkMovementRow[]> => {
+    const normalizedMonth = periodMonth && /^\d{4}-\d{2}-01$/.test(periodMonth) ? periodMonth : null;
+    return withPropertySupabaseCache({
+      propertyId,
+      keyParts: normalizedMonth ? ["sheets-hk-movements-v2", store, normalizedMonth] : ["sheets-hk-movements", store],
+      tags: [CACHE_TAGS.sheets(propertyId)],
+      revalidate: CACHE_TTL.sheets,
+      query: async (supabase) => {
+        const fullCols =
+          "id, period_month, movement_date, item_code, day, qty_in, qty_out, location, movement_kind, transfer_id, counterparty_store, vhp_doc_no, vhp_delivery_note, vhp_supplier, reconciled_by_movement_id";
+        const legacyCols = "id, period_month, movement_date, item_code, day, qty_in, qty_out, location";
+
+        const buildMovementsQuery = (cols: string, withCount: boolean) => {
+          let q = supabase
+            .from("sheet_hk_movements")
+            .select(cols, withCount ? { count: "exact" } : undefined)
+            .eq("property_id", propertyId)
+            .eq("store", store);
+          if (normalizedMonth) {
+            q = q.eq("period_month", normalizedMonth);
+          }
+          return q.order("id", { ascending: true });
+        };
+
+        const first = await buildMovementsQuery(fullCols, true).range(0, PAGE - 1);
+
+        if (first.error) {
+          if (isMissing0112Schema(first.error)) {
+            return fetchPaged<HkMovementRow>("Pergerakan HK", (from, to) =>
+              buildMovementsQuery(legacyCols, true).range(from, to),
+            );
+          }
+          fail("Pergerakan HK", first.error.message);
+        }
+
+        const all = [...((first.data ?? []) as unknown as HkMovementRow[])];
+        const total = first.count ?? all.length;
+        if (all.length < PAGE || total <= PAGE) return all;
+
+        const rest = await Promise.all(
+          Array.from({ length: Math.ceil(total / PAGE) - 1 }, (_, i) =>
+            buildMovementsQuery(fullCols, false).range((i + 1) * PAGE, (i + 2) * PAGE - 1),
+          ),
+        );
+        for (const r of rest) {
+          if (r.error) fail("Pergerakan HK", r.error.message);
+          all.push(...((r.data ?? []) as unknown as HkMovementRow[]));
+        }
+        return all;
+      },
+    });
+  },
 );
 
 /** Membaca daftar transfer antar-divisi (Outgoing & Ingoing) untuk 1 divisi stok (graceful jika migrasi 0112/0117 belum terpasang). */
@@ -546,133 +559,160 @@ function isMissingPosConsumptionTable(err: { code?: string | null; message?: str
 }
 
 /** Membaca status mode web per bulan, versi OCC barang, kunci opname, dan catatan transaksi (migrasi 0090, 0092 & 0114). */
-export const getStoreWebMeta = cache(async (propertyId: string, store: StockStore = "hk"): Promise<StoreWebMeta> =>
-  withPropertySupabaseCache({
-    propertyId,
-    keyParts: ["sheets-store-web-meta-v3", store],
-    tags: [CACHE_TAGS.sheets(propertyId)],
-    revalidate: CACHE_TTL.sheets,
-    query: async (supabase) => {
-      const monthsRes = await supabase
-        .from("sheet_hk_months")
-        .select("period_month, input_mode, updated_at")
-        .eq("property_id", propertyId)
-        .eq("store", store);
+export const getStoreWebMeta = cache(
+  async (
+    propertyId: string,
+    store: StockStore = "hk",
+    periodMonthOrOptions?: string | StoreWebMetaOptions | null,
+  ): Promise<StoreWebMeta> => {
+    const rawPeriodMonth =
+      typeof periodMonthOrOptions === "string"
+        ? periodMonthOrOptions
+        : (periodMonthOrOptions?.periodMonth ?? null);
+    const normalizedMonth = rawPeriodMonth && /^\d{4}-\d{2}-01$/.test(rawPeriodMonth) ? rawPeriodMonth : null;
+    const monthsOnly =
+      typeof periodMonthOrOptions === "object" && periodMonthOrOptions !== null && Boolean(periodMonthOrOptions.monthsOnly);
 
-      if (monthsRes.error) {
-        if (isMissingWebStockSchema(monthsRes.error)) {
+    const keyParts = monthsOnly
+      ? ["sheets-store-web-meta-months", store]
+      : normalizedMonth
+        ? ["sheets-store-web-meta-v3", store, normalizedMonth]
+        : ["sheets-store-web-meta-v3", store];
+
+    return withPropertySupabaseCache({
+      propertyId,
+      keyParts,
+      tags: [CACHE_TAGS.sheets(propertyId)],
+      revalidate: CACHE_TTL.sheets,
+      query: async (supabase) => {
+        const monthsRes = await supabase
+          .from("sheet_hk_months")
+          .select("period_month, input_mode, updated_at")
+          .eq("property_id", propertyId)
+          .eq("store", store);
+
+        if (monthsRes.error) {
+          if (isMissingWebStockSchema(monthsRes.error)) {
+            return {
+              schemaReady: false,
+              schemaMessage:
+                "Kolom dan fungsi input stok web belum terpasang di database ini. Jalankan migrasi 0090_hk_web_stock_input.sql terlebih dahulu agar admin bisa mencatat langsung di web.",
+              monthModes: {},
+              monthUpdatedAt: {},
+              itemVersions: {},
+              lockedItems: {},
+              lockedPrices: {},
+              movementNotes: {},
+            };
+          }
+          fail("Metadata input web stok", monthsRes.error.message);
+        }
+
+        const monthModes: Record<string, "sheet" | "web"> = {};
+        const monthUpdatedAt: Record<string, string | null> = {};
+        const webMonthList: string[] = [];
+        const sheetMonthList: string[] = [];
+        for (const m of (monthsRes.data ?? []) as Array<{ period_month: string; input_mode?: string; updated_at?: string | null }>) {
+          const mode = m.input_mode === "web" ? "web" : "sheet";
+          monthModes[m.period_month] = mode;
+          monthUpdatedAt[m.period_month] = m.updated_at ?? null;
+          if (!normalizedMonth || m.period_month === normalizedMonth) {
+            if (mode === "web") webMonthList.push(m.period_month);
+            else sheetMonthList.push(m.period_month);
+          }
+        }
+
+        if (monthsOnly) {
           return {
-            schemaReady: false,
-            schemaMessage:
-              "Kolom dan fungsi input stok web belum terpasang di database ini. Jalankan migrasi 0090_hk_web_stock_input.sql terlebih dahulu agar admin bisa mencatat langsung di web.",
-            monthModes: {},
-            monthUpdatedAt: {},
+            schemaReady: true,
+            monthModes,
+            monthUpdatedAt,
             itemVersions: {},
             lockedItems: {},
             lockedPrices: {},
             movementNotes: {},
           };
         }
-        fail("Metadata input web stok", monthsRes.error.message);
-      }
 
-      const monthModes: Record<string, "sheet" | "web"> = {};
-      const monthUpdatedAt: Record<string, string | null> = {};
-      const webMonthList: string[] = [];
-      const sheetMonthList: string[] = [];
-      for (const m of (monthsRes.data ?? []) as Array<{ period_month: string; input_mode?: string; updated_at?: string | null }>) {
-        const mode = m.input_mode === "web" ? "web" : "sheet";
-        monthModes[m.period_month] = mode;
-        monthUpdatedAt[m.period_month] = m.updated_at ?? null;
-        if (mode === "web") webMonthList.push(m.period_month);
-        else sheetMonthList.push(m.period_month);
-      }
-
-      // Ambil versi OCC & kunci opname/harga dengan paginasi penuh (tanpa terpotong batas 1000 baris PostgREST).
-      let itemRows: Array<{
-        period_month: string;
-        item_code: string;
-        version?: number;
-        opening_locked?: boolean;
-        price_locked?: boolean;
-      }> = [];
-      const firstItemsWithLock = await supabase
-        .from("sheet_hk_items")
-        .select("period_month, item_code, version, opening_locked, price_locked", { count: "exact" })
-        .eq("property_id", propertyId)
-        .eq("store", store)
-        .order("id", { ascending: true })
-        .range(0, PAGE - 1);
-
-      if (firstItemsWithLock.error) {
-        if (isMissingWebStockSchema(firstItemsWithLock.error)) {
-          // Kompatibel bila migrasi 0092 (kolom opening_locked/price_locked) belum dipasang di produksi: baca versi dari 0090.
-          const fallbackItems = await supabase
+        // Ambil versi OCC & kunci opname/harga dengan paginasi penuh (dibatasi ke 1 bulan bila normalizedMonth disetel).
+        const buildItemMetaQuery = (cols: string, withCount: boolean) => {
+          let q = supabase
             .from("sheet_hk_items")
-            .select("period_month, item_code, version", { count: "exact" })
+            .select(cols, withCount ? { count: "exact" } : undefined)
             .eq("property_id", propertyId)
-            .eq("store", store)
-            .order("id", { ascending: true })
-            .range(0, PAGE - 1);
-          if (fallbackItems.error) {
-            if (isMissingWebStockSchema(fallbackItems.error)) {
-              return {
-                schemaReady: false,
-                schemaMessage:
-                  "Kolom dan fungsi input stok web belum terpasang di database ini. Jalankan migrasi 0090_hk_web_stock_input.sql terlebih dahulu agar admin bisa mencatat langsung di web.",
-                monthModes: {},
-                monthUpdatedAt: {},
-                itemVersions: {},
-                lockedItems: {},
-                lockedPrices: {},
-                movementNotes: {},
-              };
-            }
-            fail("Metadata item web stok", fallbackItems.error.message);
+            .eq("store", store);
+          if (normalizedMonth) {
+            q = q.eq("period_month", normalizedMonth);
           }
-          itemRows = (fallbackItems.data ?? []) as typeof itemRows;
-          const total = fallbackItems.count ?? itemRows.length;
+          return q.order("id", { ascending: true });
+        };
+
+        let itemRows: Array<{
+          period_month: string;
+          item_code: string;
+          version?: number;
+          opening_locked?: boolean;
+          price_locked?: boolean;
+        }> = [];
+        const firstItemsWithLock = await buildItemMetaQuery(
+          "period_month, item_code, version, opening_locked, price_locked",
+          true,
+        ).range(0, PAGE - 1);
+
+        if (firstItemsWithLock.error) {
+          if (isMissingWebStockSchema(firstItemsWithLock.error)) {
+            // Kompatibel bila migrasi 0092 (kolom opening_locked/price_locked) belum dipasang di produksi: baca versi dari 0090.
+            const fallbackItems = await buildItemMetaQuery("period_month, item_code, version", true).range(0, PAGE - 1);
+            if (fallbackItems.error) {
+              if (isMissingWebStockSchema(fallbackItems.error)) {
+                return {
+                  schemaReady: false,
+                  schemaMessage:
+                    "Kolom dan fungsi input stok web belum terpasang di database ini. Jalankan migrasi 0090_hk_web_stock_input.sql terlebih dahulu agar admin bisa mencatat langsung di web.",
+                  monthModes: {},
+                  monthUpdatedAt: {},
+                  itemVersions: {},
+                  lockedItems: {},
+                  lockedPrices: {},
+                  movementNotes: {},
+                };
+              }
+              fail("Metadata item web stok", fallbackItems.error.message);
+            }
+            itemRows = (fallbackItems.data ?? []) as unknown as typeof itemRows;
+            const total = fallbackItems.count ?? itemRows.length;
+            if (itemRows.length >= PAGE && total > PAGE) {
+              const rest = await Promise.all(
+                Array.from({ length: Math.ceil(total / PAGE) - 1 }, (_, i) =>
+                  buildItemMetaQuery("period_month, item_code, version", false).range((i + 1) * PAGE, (i + 2) * PAGE - 1),
+                ),
+              );
+              for (const r of rest) {
+                if (r.error) fail("Metadata item web stok", r.error.message);
+                itemRows.push(...((r.data ?? []) as unknown as typeof itemRows));
+              }
+            }
+          } else {
+            fail("Metadata item web stok", firstItemsWithLock.error.message);
+          }
+        } else {
+          itemRows = (firstItemsWithLock.data ?? []) as unknown as typeof itemRows;
+          const total = firstItemsWithLock.count ?? itemRows.length;
           if (itemRows.length >= PAGE && total > PAGE) {
             const rest = await Promise.all(
               Array.from({ length: Math.ceil(total / PAGE) - 1 }, (_, i) =>
-                supabase
-                  .from("sheet_hk_items")
-                  .select("period_month, item_code, version")
-                  .eq("property_id", propertyId)
-                  .eq("store", store)
-                  .order("id", { ascending: true })
-                  .range((i + 1) * PAGE, (i + 2) * PAGE - 1),
+                buildItemMetaQuery("period_month, item_code, version, opening_locked, price_locked", false).range(
+                  (i + 1) * PAGE,
+                  (i + 2) * PAGE - 1,
+                ),
               ),
             );
             for (const r of rest) {
               if (r.error) fail("Metadata item web stok", r.error.message);
-              itemRows.push(...((r.data ?? []) as typeof itemRows));
+              itemRows.push(...((r.data ?? []) as unknown as typeof itemRows));
             }
           }
-        } else {
-          fail("Metadata item web stok", firstItemsWithLock.error.message);
         }
-      } else {
-        itemRows = (firstItemsWithLock.data ?? []) as typeof itemRows;
-        const total = firstItemsWithLock.count ?? itemRows.length;
-        if (itemRows.length >= PAGE && total > PAGE) {
-          const rest = await Promise.all(
-            Array.from({ length: Math.ceil(total / PAGE) - 1 }, (_, i) =>
-              supabase
-                .from("sheet_hk_items")
-                .select("period_month, item_code, version, opening_locked, price_locked")
-                .eq("property_id", propertyId)
-                .eq("store", store)
-                .order("id", { ascending: true })
-                .range((i + 1) * PAGE, (i + 2) * PAGE - 1),
-            ),
-          );
-          for (const r of rest) {
-            if (r.error) fail("Metadata item web stok", r.error.message);
-            itemRows.push(...((r.data ?? []) as typeof itemRows));
-          }
-        }
-      }
 
       // Ambil catatan transaksi + penginput untuk bulan web (berpaginasi penuh) dan khusus baris `out_vhp`
       // pada bulan arsip/baca-saja (`sheet`) via indeks `(property_id, store, period_month, movement_kind)`
@@ -958,7 +998,8 @@ export const getStoreWebMeta = cache(async (propertyId: string, store: StockStor
         movementNotes,
       };
     },
-  }),
+  });
+  },
 );
 
 /** Membaca log audit permanen (append-only) untuk 1 gudang stok atau DML (migrasi 0092). */
@@ -1165,10 +1206,11 @@ export const getDmlCatalogLines = cache(async (propertyId: string): Promise<DmlC
 );
 
 /**
- * Mulai tanggal 9 tiap bulan (ADR-015 §3.2), memantau seluruh Outgoing manual (`web_manual`)
- * bulan berjalan (`1–31`) yang belum tercatat di VHP Cloud (`vhp_transfer_staging` / `vhp_sync`),
- * lengkap dengan nama penginput (`created_by_username`) dan tanpa kategori terbalik "Hanya di VHP".
- * Pada tanggal 1–8 selalu `[]`.
+ * Memantau Outgoing manual (`web_manual`) yang belum tercatat di VHP Cloud (`vhp_transfer_staging` / `vhp_sync`)
+ * sesuai ADR-015 §3.2, lengkap dengan nama penginput (`created_by_username`) dan tanpa kategori terbalik "Hanya di VHP":
+ * - Mulai tanggal 9 (`todayDay >= 9`): memantau bulan berjalan (`1–31`).
+ * - Pada tanggal 1–8 (`todayDay < 9`): tetap memantau Outgoing manual bulan sebelumnya (mis. 28–31 Des selama masa
+ *   rekonsiliasi 1–8 Jan), sambil tetap menyembunyikan Outgoing manual tgl 1–8 bulan berjalan.
  */
 export const getOutgoingDay1To8DiscrepanciesForProperty = cache(
   async (
@@ -1177,16 +1219,28 @@ export const getOutgoingDay1To8DiscrepanciesForProperty = cache(
     allowedStores?: readonly WebStockStore[],
   ): Promise<OutgoingDay1To8Discrepancy[]> => {
     const todayDay = Number(todayIso.slice(8, 10));
-    if (!Number.isInteger(todayDay) || todayDay < 9) return [];
+    if (!Number.isInteger(todayDay) || todayDay < 1) return [];
 
-    const ym = todayIso.slice(0, 7);
-    const startIso = `${ym}-01`;
+    const isPrevMonthRecon = todayDay < 9;
+    let targetYm = todayIso.slice(0, 7);
+    if (isPrevMonthRecon) {
+      const prevMonth = previousPeriodMonthIso(todayIso);
+      if (!prevMonth) return [];
+      targetYm = prevMonth.slice(0, 7);
+    }
+
+    const startIso = `${targetYm}-01`;
     const endIso = monthEndIso(startIso);
     const allowedKey = allowedStores ? [...allowedStores].sort().join(",") : "all";
 
     return withPropertySupabaseCache({
       propertyId,
-      keyParts: ["sheets-outgoing-day1-31-diff-v3", ym, allowedKey],
+      keyParts: [
+        "sheets-outgoing-day1-31-diff-v4",
+        targetYm,
+        isPrevMonthRecon ? "prev-recon" : "current",
+        allowedKey,
+      ],
       tags: [CACHE_TAGS.sheets(propertyId)],
       revalidate: CACHE_TTL.sheets,
       query: async (supabase) => {

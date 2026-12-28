@@ -57,7 +57,7 @@ describe("GET /api/dashboard/export-vhp-pdf RBAC & validasi", () => {
   });
 
   it("menolak tanggal tidak valid, terbalik, atau melebihi 366 hari dengan HTTP 400", async () => {
-    state.user = { id: "u-owner", username: "owner", propertyId: "prop-1", role: "staff" };
+    state.user = { id: "u-direksi", username: "direksi", propertyId: "prop-1", role: "staff" };
     const badUrls = [
       "http://localhost:3001/api/dashboard/export-vhp-pdf",
       "http://localhost:3001/api/dashboard/export-vhp-pdf?startDate=2026-02-30&endDate=2026-03-01",
@@ -71,8 +71,8 @@ describe("GET /api/dashboard/export-vhp-pdf RBAC & validasi", () => {
     expect(state.loadedArgs).toHaveLength(0);
   });
 
-  it("mengembalikan PDF binary dengan Content-Disposition & Cache-Control: no-store untuk owner, direksi, dan farras, serta menolak kukuh", async () => {
-    for (const username of ["owner", "direksi", "farras"]) {
+  it("mengembalikan PDF binary dengan Content-Disposition & Cache-Control: no-store untuk direksi dan farras, serta menolak kukuh dan owner", async () => {
+    for (const username of ["direksi", "farras"]) {
       state.user = { id: `u-${username}`, username, propertyId: "prop-1", role: "staff" };
       const res = await GET(
         new Request("http://localhost:3001/api/dashboard/export-vhp-pdf?startDate=2026-12-01&endDate=2026-12-08"),
@@ -86,15 +86,17 @@ describe("GET /api/dashboard/export-vhp-pdf RBAC & validasi", () => {
       const bytes = new Uint8Array(await res.arrayBuffer());
       expect(new TextDecoder().decode(bytes.slice(0, 5))).toBe("%PDF-");
     }
-    expect(state.loadedArgs).toHaveLength(3);
+    expect(state.loadedArgs).toHaveLength(2);
     expect(state.loadedArgs[0]).toEqual({ propertyId: "prop-1", startDate: "2026-12-01", endDate: "2026-12-08" });
 
-    state.user = { id: "u-kukuh", username: "kukuh", propertyId: "prop-1", role: "staff" };
-    const deniedKukuh = await GET(
-      new Request("http://localhost:3001/api/dashboard/export-vhp-pdf?startDate=2026-12-01&endDate=2026-12-08"),
-    );
-    expect(deniedKukuh.status).toBe(403);
-    expect(state.loadedArgs).toHaveLength(3);
+    for (const removed of ["kukuh", "owner"]) {
+      state.user = { id: `u-${removed}`, username: removed, propertyId: "prop-1", role: "staff" };
+      const deniedRemoved = await GET(
+        new Request("http://localhost:3001/api/dashboard/export-vhp-pdf?startDate=2026-12-01&endDate=2026-12-08"),
+      );
+      expect(deniedRemoved.status, removed).toBe(403);
+    }
+    expect(state.loadedArgs).toHaveLength(2);
   });
 
   it("next.config.ts menyertakan @sparticuz/chromium/bin untuk /api/dashboard/export-vhp-pdf di Vercel", () => {

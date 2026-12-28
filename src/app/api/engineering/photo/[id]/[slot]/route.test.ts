@@ -74,7 +74,7 @@ describe("GET /api/engineering/photo/[id]/[slot]", () => {
     });
     expect(unauth.status).toBe(401);
 
-    for (const direksi of ["owner", "direksi"]) {
+    for (const direksi of ["direksi"]) {
       state.user = { id: `u-${direksi}`, username: direksi, role: "admin", propertyId: PROP };
       const res = await GET(new Request("http://localhost:3001"), {
         params: Promise.resolve({ id: JOB_ID, slot: "before" }),

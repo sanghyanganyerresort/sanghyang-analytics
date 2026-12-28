@@ -105,6 +105,28 @@ function shiftIsoDays(iso: string, deltaDays: number): string {
   return dt.toISOString().slice(0, 10);
 }
 
+const AUDIT_SHORT_MONTHS = [
+  "Jan",
+  "Feb",
+  "Mar",
+  "Apr",
+  "Mei",
+  "Jun",
+  "Jul",
+  "Agu",
+  "Sep",
+  "Okt",
+  "Nov",
+  "Des",
+] as const;
+
+function formatAuditPeriodShort(periodMonth: string): string {
+  const m = Number(periodMonth.slice(5, 7));
+  const y = periodMonth.slice(0, 4);
+  if (!Number.isInteger(m) || m < 1 || m > 12 || !/^\d{4}$/.test(y)) return periodMonth;
+  return `${AUDIT_SHORT_MONTHS[m - 1]} ${y}`;
+}
+
 function monthStartIso(iso: string): string {
   return `${iso.slice(0, 7)}-01`;
 }
@@ -228,6 +250,8 @@ export function OutCogsSection({
   const [consumptionRows, setConsumptionRows] = useState<VhpPosDailyConsumptionRow[]>([]);
   const [obsoleteAlerts, setObsoleteAlerts] = useState<VhpInventoryAuditAlertRow[]>([]);
   const [obsoleteMonthAlerts, setObsoleteMonthAlerts] = useState<VhpInventoryAuditAlertRow[]>([]);
+  const [obsoleteEffectiveKeys, setObsoleteEffectiveKeys] = useState<string[]>([]);
+  const [obsoleteEffectiveMonth, setObsoleteEffectiveMonth] = useState<string | null>(null);
   const [copiedWa, setCopiedWa] = useState<boolean>(false);
   const [loadedOnce, setLoadedOnce] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
@@ -272,6 +296,8 @@ export function OutCogsSection({
           setConsumptionRows([]);
           setObsoleteAlerts([]);
           setObsoleteMonthAlerts([]);
+          setObsoleteEffectiveKeys([]);
+          setObsoleteEffectiveMonth(null);
           setLoadedOnce(true);
           return;
         }
@@ -281,6 +307,8 @@ export function OutCogsSection({
           setConsumptionRows([]);
           setObsoleteAlerts([]);
           setObsoleteMonthAlerts([]);
+          setObsoleteEffectiveKeys([]);
+          setObsoleteEffectiveMonth(null);
           setLoadedOnce(true);
           return;
         }
@@ -291,8 +319,38 @@ export function OutCogsSection({
         const primaryAlerts = obsoleteRes.ok && obsoleteRes.data.schemaReady ? obsoleteRes.data.alerts : [];
         const secondaryAlerts =
           prevObsoleteRes && prevObsoleteRes.ok && prevObsoleteRes.data.schemaReady ? prevObsoleteRes.data.alerts : [];
+        const primaryEffective =
+          obsoleteRes.ok && obsoleteRes.data.schemaReady ? (obsoleteRes.data.effectivePeriodMonth ?? null) : null;
+        const secondaryEffective =
+          prevObsoleteRes && prevObsoleteRes.ok && prevObsoleteRes.data.schemaReady
+            ? (prevObsoleteRes.data.effectivePeriodMonth ?? null)
+            : null;
+        // Selaraskan kunci penahanan dengan backend (loadObsoleteRecipeIngredientKeysTx):
+        // bila bulan diminta memakai fallback audit bulan sebelumnya, daftarkan kunci untuk bulan diminta juga
+        // agar baris konsumsi bulan berjalan tidak salah tampil sebagai "Pratinjau".
+        const effectiveKeys: string[] = [];
+        for (const a of primaryAlerts) {
+          if (!a.item_code) continue;
+          effectiveKeys.push(`${a.period_month.slice(0, 10)}|${a.item_code}`);
+          if (primaryEffective && primaryEffective !== auditMonth) {
+            effectiveKeys.push(`${auditMonth}|${a.item_code}`);
+          } else if (a.period_month.slice(0, 10) !== auditMonth) {
+            effectiveKeys.push(`${auditMonth}|${a.item_code}`);
+          }
+        }
+        for (const a of secondaryAlerts) {
+          if (!a.item_code) continue;
+          effectiveKeys.push(`${a.period_month.slice(0, 10)}|${a.item_code}`);
+          if (secondaryEffective && secondaryEffective !== startMonth) {
+            effectiveKeys.push(`${startMonth}|${a.item_code}`);
+          } else if (a.period_month.slice(0, 10) !== startMonth) {
+            effectiveKeys.push(`${startMonth}|${a.item_code}`);
+          }
+        }
         setObsoleteAlerts(primaryAlerts);
         setObsoleteMonthAlerts(secondaryAlerts.length > 0 ? [...primaryAlerts, ...secondaryAlerts] : primaryAlerts);
+        setObsoleteEffectiveKeys(effectiveKeys);
+        setObsoleteEffectiveMonth(primaryEffective && primaryEffective !== auditMonth ? primaryEffective : null);
         setLoadedOnce(true);
       } catch {
         if (!active) return;
@@ -301,6 +359,8 @@ export function OutCogsSection({
         setConsumptionRows([]);
         setObsoleteAlerts([]);
         setObsoleteMonthAlerts([]);
+        setObsoleteEffectiveKeys([]);
+        setObsoleteEffectiveMonth(null);
         setLoadedOnce(true);
       }
     });
@@ -393,14 +453,14 @@ export function OutCogsSection({
   const isAutoPostActive = autoPostOutEnabled === true || (autoPostOutEnabled !== false && hasAutoPostedOut);
 
   const obsoleteMonthCodeSet = useMemo(() => {
-    const s = new Set<string>();
+    const s = new Set<string>(obsoleteEffectiveKeys);
     for (const a of obsoleteMonthAlerts) {
       if (a.item_code) {
         s.add(`${a.period_month.slice(0, 10)}|${a.item_code}`);
       }
     }
     return s;
-  }, [obsoleteMonthAlerts]);
+  }, [obsoleteMonthAlerts, obsoleteEffectiveKeys]);
 
   const menusByItemCode = useMemo(() => {
     const byCode = new Map<string, Map<string, PosMenuConsumptionPart>>();
@@ -785,6 +845,11 @@ export function OutCogsSection({
               <div>
                 <h3 className="text-sm font-bold text-amber-950">
                   {`Bahan Resep Pakai Kode Lama / Stok 0 di VHP (${storeObsoleteAlerts.length} bahan)`}
+                  {obsoleteEffectiveMonth && (
+                    <span className="ml-2 inline-block rounded-full bg-amber-200/80 px-2 py-0.5 text-[11px] font-bold text-amber-950">
+                      {`Acuan audit VHP: ${formatAuditPeriodShort(obsoleteEffectiveMonth)}`}
+                    </span>
+                  )}
                 </h3>
                 <p className="mt-0.5 text-xs text-amber-900">
                   {readOnly

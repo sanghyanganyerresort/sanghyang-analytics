@@ -215,6 +215,7 @@ export interface SheetOpeningSyncRow {
   item_name: string;
   stock_awal: number;
   item_section?: StockItemSection | string | null;
+  opening_locked?: boolean;
 }
 
 export interface PlanVhpOpeningBalanceSyncInput {
@@ -243,8 +244,9 @@ export interface VhpOpeningBalanceUpdatePlan {
  *   tidak pernah menolkan stok awal barang.
  * - Melindungi penuh barang berkode manual/sementara (`*W-*`), barang setengah jadi (`semi_finished` / WIP),
  *   gudang non-`web`, dan gudang yang tidak terpetakan ke VHP (mis. `bev`).
- * - Ketika Pak Trian menyesuaikan stok akhir bulan lalu di VHP pada periode tgl 1-8 (atau sesudahnya pada
- *   bulan terbuka), perubahan langsung tersinkron saat "Tarik Data Sekarang" maupun jadwal GitHub Actions.
+ * - Mengikuti kontrak acuan tunggal VHP: seluruh barang berkode resmi VHP di gudang terpetakan VHP
+ *   diselaraskan penuh ke `opening_qty` VHP (`0` bila sudah di-adjust 0 dan absen dari `l-bestand`,
+ *   termasuk barang lama hasil seed PDF dengan `opening_locked = true`).
  */
 export function planVhpOpeningBalanceSync(input: PlanVhpOpeningBalanceSyncInput): VhpOpeningBalanceUpdatePlan[] {
   if (!input.fullVhpSnapshot || input.vhpBalances.length === 0 || input.editableWebStores.size === 0) {
@@ -278,7 +280,8 @@ export function planVhpOpeningBalanceSync(input: PlanVhpOpeningBalanceSyncInput)
     if (!code) continue;
     if (isManualWebItemCode(code, vhpKnownCodes)) continue;
 
-    const vhpOpening = round4(vhpOpeningByStoreItem.get(`${row.store}|${code}`) ?? 0);
+    const key = `${row.store}|${code}`;
+    const vhpOpening = round4(vhpOpeningByStoreItem.get(key) ?? 0);
     const curOpening = round4(Number(row.stock_awal) || 0);
     const deltaQty = round4(vhpOpening - curOpening);
     if (Math.abs(deltaQty) <= OPENING_SYNC_EPS) continue;
@@ -336,7 +339,7 @@ interface AggregatedVhpStoreItem {
  * - Pemotongan `out_vhp` (baik pratinjau maupun auto-post) ditambahkan kembali sebelum membandingkan
  *   saldo akhir dengan VHP (`l-bestand.actual_qty`), karena VHP baru memotong resep (`op-art=3`) saat tutup bulan.
  * - Perbedaan huruf besar/kecil atau spasi ganda pada nama barang diabaikan.
- * - Bahan resep berkode lama / stok 0 di seluruh gudang VHP dicatat dengan `store = null` agar hanya tampil ke operasional/GM/Owner.
+ * - Bahan resep berkode lama / stok 0 di seluruh gudang VHP dicatat dengan `store = null` agar hanya tampil ke operasional dan GM.
  */
 export function computeNightlyInventoryAuditAlerts(input: NightlyInventoryAuditInput): InventoryAuditAlertDraft[] {
   const alerts: InventoryAuditAlertDraft[] = [];

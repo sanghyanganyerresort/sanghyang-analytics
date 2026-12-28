@@ -67,6 +67,7 @@ import {
 } from "./recipe-cogs";
 import {
   checkPosAuditSchemaReady,
+  ensureProactiveWebStockMonthsTx,
   loadVhpRecipeCatalogsTx,
   persistPosAuditAndConsumptionTx,
   reconcilePosOutWithObsoleteAlertsTx,
@@ -83,6 +84,7 @@ import { todayISO } from "@/lib/format-date";
 import {
   isVhpAutoSyncPeriodOpen,
   isWebStockStore,
+  previousPeriodMonthIso,
   WEB_STOCK_STORES,
   type WebStockStore,
 } from "@/lib/sheets/hk-web-input";
@@ -374,6 +376,38 @@ async function loadVhpStoreCustomMappingTx(
   return customMapping;
 }
 
+function normalizeActiveVhpInventoryPeriodMonth(
+  candidate: string | null | undefined,
+  todayIso: string,
+): string | null {
+  if (!candidate || !/^\d{4}-\d{2}-01$/.test(candidate)) return null;
+  const prevMonth = previousPeriodMonthIso(todayIso);
+  const currentMonthWib = `${todayIso.slice(0, 7)}-01`;
+  if (!prevMonth || candidate < prevMonth || candidate > currentMonthWib) return null;
+  return candidate;
+}
+
+async function loadActiveVhpInventoryPeriodMonthTx(
+  tx: Prisma.TransactionClient,
+  propertyId: string,
+  todayIso: string,
+  inventoryAuditStream?: InventoryAuditStream | null,
+): Promise<string | null> {
+  if (inventoryAuditStream?.full_vhp_snapshot) {
+    const fromPayload = normalizeActiveVhpInventoryPeriodMonth(inventoryAuditStream.period_month, todayIso);
+    if (fromPayload) return fromPayload;
+  }
+  const rows = await tx.$queryRaw<{ period_month: string | null }[]>`
+    SELECT summary ->> 'period_month' AS period_month
+    FROM public.vhp_cloud_sync_state
+    WHERE property_id = ${propertyId}::uuid
+      AND stream = 'inventory-audit'
+      AND status = 'ok'
+    LIMIT 1
+  `;
+  return normalizeActiveVhpInventoryPeriodMonth(rows[0]?.period_month ?? null, todayIso);
+}
+
 async function postPhysicalReceivingToDailyInventory(
   tx: Prisma.TransactionClient,
   propertyId: string,
@@ -381,6 +415,7 @@ async function postPhysicalReceivingToDailyInventory(
   periodStart: string,
   periodEnd: string,
   openingHintMap?: ReadonlyMap<string, number>,
+  activeVhpInventoryPeriodMonth?: string | null,
 ): Promise<{ posted: number; pruned: number; skippedSchemaNotReady: boolean }> {
   // Cek kesiapan penuh skema 0112 lewat katalog sistem sebelum menyentuh tabel stok agar transaksi utama tidak pernah batal.
   const schemaCheck = await tx.$queryRaw<
@@ -441,6 +476,15 @@ async function postPhysicalReceivingToDailyInventory(
     return { posted: 0, pruned: 0, skippedSchemaNotReady: false };
   }
   const today = todayISO();
+  const rcvTargetMonths = [...new Set([`${effectiveStart.slice(0, 7)}-01`, `${effectiveEnd.slice(0, 7)}-01`])].sort();
+  for (const pm of rcvTargetMonths) {
+    await ensureProactiveWebStockMonthsTx(tx, propertyId, pm, {
+      todayIso: today,
+      actorLabel: "system:vhp-receiving",
+      reasonPrefix: "Pembukaan otomatis bulan stok saat sinkron Receiving VHP",
+      activeVhpInventoryPeriodMonth: activeVhpInventoryPeriodMonth ?? null,
+    });
+  }
   const canPruneVoided =
     stream.summary?.full_period_covered === true ||
     (stream.summary?.full_period_covered !== false && Boolean(stream.date_from && stream.date_to));
@@ -491,7 +535,7 @@ async function postPhysicalReceivingToDailyInventory(
   let totalPruned = 0;
   for (const group of orderedGroups) {
     // Lindungi bulan tertutup / bulan masa depan agar data arsip tidak pernah berubah oleh sinkronisasi ulang.
-    if (!isVhpAutoSyncPeriodOpen(group.periodMonth, today)) {
+    if (!isVhpAutoSyncPeriodOpen(group.periodMonth, today, undefined, activeVhpInventoryPeriodMonth ?? null)) {
       continue;
     }
 
@@ -747,6 +791,7 @@ async function postVhpTransfersToDailyInventory(
   periodStart: string,
   periodEnd: string,
   openingHintMap?: ReadonlyMap<string, number>,
+  activeVhpInventoryPeriodMonth?: string | null,
 ): Promise<{
   posted: number;
   pruned: number;
@@ -806,10 +851,21 @@ async function postVhpTransfersToDailyInventory(
     return { posted: 0, pruned: 0, autoReconciled: 0, stagingMutated: false, skippedSchemaNotReady: false };
   }
   const today = todayISO();
+  const trTargetMonths = [...new Set([`${effectiveStart.slice(0, 7)}-01`, `${effectiveEnd.slice(0, 7)}-01`])].sort();
+  for (const pm of trTargetMonths) {
+    await ensureProactiveWebStockMonthsTx(tx, propertyId, pm, {
+      todayIso: today,
+      actorLabel: "system:vhp-transfer",
+      reasonPrefix: "Pembukaan otomatis bulan stok saat sinkron Transfer VHP",
+      activeVhpInventoryPeriodMonth: activeVhpInventoryPeriodMonth ?? null,
+    });
+  }
   const canPruneVoided = stream.full_period_covered !== false;
 
   const allCandidates = extractVhpTransferInputs(stream, effectiveStart, effectiveEnd, customMapping);
-  const openCandidates = allCandidates.filter((c) => isVhpAutoSyncPeriodOpen(c.periodMonth, today));
+  const openCandidates = allCandidates.filter((c) =>
+    isVhpAutoSyncPeriodOpen(c.periodMonth, today, undefined, activeVhpInventoryPeriodMonth ?? null),
+  );
 
   const masterByCode = new Map<string, { itemName: string; unit: string | null; content: number | null }>();
   if (hasMasterItemsTable && openCandidates.length > 0) {
@@ -944,7 +1000,7 @@ async function postVhpTransfersToDailyInventory(
     return (
       isWebStockStore(row.from_store) &&
       isWebStockStore(row.to_store) &&
-      isVhpAutoSyncPeriodOpen(pm, today)
+      isVhpAutoSyncPeriodOpen(pm, today, undefined, activeVhpInventoryPeriodMonth ?? null)
     );
   });
 
@@ -1039,7 +1095,12 @@ async function postVhpTransfersToDailyInventory(
     const pm = m.period_month.slice(0, 10);
     const td = m.transfer_date.slice(0, 10);
     if (!isWebStockStore(m.from_store) || !isWebStockStore(m.to_store)) return false;
-    if (!isVhpAutoSyncPeriodOpen(pm, today) || isProtectedDay1To8(pm, td)) return false;
+    if (
+      !isVhpAutoSyncPeriodOpen(pm, today, undefined, activeVhpInventoryPeriodMonth ?? null) ||
+      isProtectedDay1To8(pm, td)
+    ) {
+      return false;
+    }
     const key = `${td}|${m.from_store}|${m.to_store}|${normalizeVhpArticleCode(m.item_code)}`;
     return vhpCandidateKeys.has(key);
   });
@@ -1601,6 +1662,7 @@ async function hasPendingOpenWebPosOutTx(
   dateFrom: string,
   dateTo: string,
   today: string,
+  activeVhpInventoryPeriodMonth?: string | null,
 ): Promise<boolean> {
   const hasAlertsTbl = Boolean(
     (
@@ -1624,9 +1686,9 @@ async function hasPendingOpenWebPosOutTx(
           INNER JOIN target_months tm ON tm.pm = a.period_month
           WHERE a.property_id = ${propertyId}::uuid
           UNION
-          SELECT (s.summary ->> 'period_month')::date AS pm
+          SELECT tm.pm AS pm
           FROM public.vhp_cloud_sync_state s
-          INNER JOIN target_months tm ON tm.pm = (s.summary ->> 'period_month')::date
+          INNER JOIN target_months tm ON tm.pm <= (s.summary ->> 'period_month')::date
           WHERE s.property_id = ${propertyId}::uuid
             AND s.stream = 'inventory-audit'
             AND s.status = 'ok'
@@ -1702,7 +1764,9 @@ async function hasPendingOpenWebPosOutTx(
           AND c.posted_movement_id IS NULL
           AND m.input_mode = 'web'
       `;
-  return pendingOpenWebMonths.some((r) => isVhpAutoSyncPeriodOpen(r.period_month.slice(0, 10), today));
+  return pendingOpenWebMonths.some((r) =>
+    isVhpAutoSyncPeriodOpen(r.period_month.slice(0, 10), today, undefined, activeVhpInventoryPeriodMonth ?? null),
+  );
 }
 
 /**
@@ -1715,6 +1779,10 @@ async function recalculateOpenMonthsAfterCatalogUpdateTx(
   propertyId: string,
   payloadParam1024?: number | null,
   excludeRange?: { from: string; to: string } | null,
+  options?: {
+    locksAlreadyHeld?: boolean;
+    activeVhpInventoryPeriodMonth?: string | null;
+  },
 ): Promise<{
   ready: boolean;
   mutated: boolean;
@@ -1750,8 +1818,12 @@ async function recalculateOpenMonthsAfterCatalogUpdateTx(
     ORDER BY period_month ASC
   `;
 
+  const locksAlreadyHeld = options?.locksAlreadyHeld ?? false;
+  const activeVhpInventoryPeriodMonth = options?.activeVhpInventoryPeriodMonth ?? null;
   const openSpans = monthSpans.filter((m) => {
-    if (!isVhpAutoSyncPeriodOpen(m.period_month.slice(0, 10), today)) return false;
+    if (!isVhpAutoSyncPeriodOpen(m.period_month.slice(0, 10), today, undefined, activeVhpInventoryPeriodMonth)) {
+      return false;
+    }
     if (excludeRange) {
       const spanFrom = m.min_date.slice(0, 10);
       const spanTo = m.max_date.slice(0, 10);
@@ -1773,8 +1845,20 @@ async function recalculateOpenMonthsAfterCatalogUpdateTx(
     };
   }
 
+  const targetPeriodMonths = [...new Set(openSpans.map((s) => s.period_month.slice(0, 10)))];
+  for (const pm of targetPeriodMonths) {
+    await ensureProactiveWebStockMonthsTx(tx, propertyId, pm, {
+      todayIso: today,
+      actorLabel: "system:vhp-pos-out",
+      reasonPrefix: "Pembukaan otomatis bulan stok saat hitung ulang katalog VHP",
+      locksAlreadyHeld,
+      activeVhpInventoryPeriodMonth,
+    });
+  }
+
   const catalogs = await loadVhpRecipeCatalogsTx(tx, propertyId, {
     costBasisParam1024Override: payloadParam1024,
+    targetPeriodMonths,
   });
   if (!catalogs) {
     return {
@@ -1887,7 +1971,7 @@ async function recalculateOpenMonthsAfterCatalogUpdateTx(
       `;
       if ((existingCons[0]?.cnt ?? -1) === rebuilt.consumptionRows.length) {
         const hasPendingOut = autoPostOut
-          ? await hasPendingOpenWebPosOutTx(tx, propertyId, dateFrom, dateTo, today)
+          ? await hasPendingOpenWebPosOutTx(tx, propertyId, dateFrom, dateTo, today, activeVhpInventoryPeriodMonth)
           : false;
         if (!hasPendingOut) {
           continue;
@@ -1904,6 +1988,7 @@ async function recalculateOpenMonthsAfterCatalogUpdateTx(
       todayIso: today,
       actorLabel: "system:vhp-catalog-recalc",
       auditTitlePrefix: "Hitung Ulang Otomatis Pasca Update Resep/Master VHP",
+      activeVhpInventoryPeriodMonth,
     });
 
     auditCount += persisted.auditCount;
@@ -2024,6 +2109,7 @@ async function persistInventoryAuditAlertsTx(
   tx: Prisma.TransactionClient,
   propertyId: string,
   stream: InventoryAuditStream,
+  activeVhpInventoryPeriodMonth?: string | null,
 ): Promise<PersistInventoryAuditResult> {
   const tblCheck = await tx.$queryRaw<
     {
@@ -2068,6 +2154,18 @@ async function persistInventoryAuditAlertsTx(
   }
 
   const customMapping = await loadVhpStoreCustomMappingTx(tx, propertyId);
+  const auditTodayIso = todayISO();
+  const activeVhpAuditMonth =
+    activeVhpInventoryPeriodMonth ??
+    (stream.full_vhp_snapshot ? normalizeActiveVhpInventoryPeriodMonth(stream.period_month, auditTodayIso) : null);
+
+  // Buka bulan target secara proaktif untuk seluruh gudang yang sudah memiliki bulan sebelumnya (mis. 1 Jan 03:07 WIB).
+  await ensureProactiveWebStockMonthsTx(tx, propertyId, stream.period_month, {
+    todayIso: auditTodayIso,
+    actorLabel: "system:vhp-audit-sync",
+    reasonPrefix: "Pembukaan otomatis bulan stok saat audit malam VHP",
+    activeVhpInventoryPeriodMonth: activeVhpAuditMonth,
+  });
 
   const monthRows = await tx.$queryRaw<{ store: string; input_mode?: string }[]>`
     SELECT store, input_mode
@@ -2091,6 +2189,7 @@ async function persistInventoryAuditAlertsTx(
     item_name: string;
     unit: string | null;
     item_section?: string | null;
+    opening_locked?: boolean | null;
     stock_awal: string;
     total_in: string;
     total_transfer_in: string;
@@ -2107,6 +2206,7 @@ async function persistInventoryAuditAlertsTx(
                  item_name,
                  unit,
                  item_section,
+                 coalesce(opening_locked, false) AS opening_locked,
                  coalesce(stock_awal, 0)::text AS stock_awal,
                  coalesce(total_in, 0)::text AS total_in,
                  coalesce(total_transfer_in, 0)::text AS total_transfer_in,
@@ -2122,6 +2222,7 @@ async function persistInventoryAuditAlertsTx(
                  item_code,
                  item_name,
                  unit,
+                 coalesce(opening_locked, false) AS opening_locked,
                  coalesce(stock_awal, 0)::text AS stock_awal,
                  coalesce(total_in, 0)::text AS total_in,
                  coalesce(total_transfer_in, 0)::text AS total_transfer_in,
@@ -2166,7 +2267,7 @@ async function persistInventoryAuditAlertsTx(
   if (
     editableWebStores.size > 0 &&
     stream.balances.length > 0 &&
-    isVhpAutoSyncPeriodOpen(stream.period_month, todayISO())
+    isVhpAutoSyncPeriodOpen(stream.period_month, auditTodayIso, undefined, activeVhpAuditMonth)
   ) {
     const existingStoreItemKeys = new Set<string>();
     for (const r of rawSheetItems) {
@@ -2265,6 +2366,7 @@ async function persistInventoryAuditAlertsTx(
           item_name: r.item_name,
           stock_awal: Number(r.stock_awal) || 0,
           item_section: r.item_section ?? null,
+          opening_locked: Boolean(r.opening_locked),
         })),
       masterItems: rawMasterItems,
       customMapping,
@@ -2333,7 +2435,7 @@ async function persistInventoryAuditAlertsTx(
               ${lastPrice}::numeric,
               ${stockVal}::numeric,
               1,
-              ${c.openingQty !== 0 || stream.full_vhp_snapshot}, false, false
+              ${c.openingQty !== 0}::boolean, false, false
             )`;
           });
           const insertedRows = await tx.$queryRaw<{ item_code: string }[]>`
@@ -2386,7 +2488,6 @@ async function persistInventoryAuditAlertsTx(
                   ) * i.average_price
                   ELSE NULL
                 END,
-                opening_locked = true,
                 version = i.version + 1,
                 updated_at = now()
             FROM (VALUES ${Prisma.join(vals)}) AS v(item_code, vhp_opening)
@@ -2680,9 +2781,83 @@ async function persistPnlStream(
   tx: Prisma.TransactionClient,
   propertyId: string,
   pnl: PnlStream,
-): Promise<void> {
-  // 1. Upsert status tutup buku per bulan secara idempoten.
+): Promise<{ warnings: string[] }> {
+  const warnings: string[] = [];
+
+  // 0. Guard anti-downgrade: bulan yang sudah tutup buku (status='closed_gl' dengan data closed_gl non-nol)
+  //    tidak boleh diturunkan kembali ke live_provisional/gl_with_inv secara tidak sah saat batas tutup buku
+  //    payload (incomingMaxClosedYm) masih mencakup bulan tersebut (atau kosong), tetapi tetap mengizinkan
+  //    pembukaan ulang sah bila accounting_close VHP benar-benar mundur di bawah bulan tersebut.
+  const incomingMonths = [
+    ...new Set([
+      ...pnl.month_statuses.map((ms) => ms.period_month),
+      ...pnl.entries.map((e) => e.period_month),
+    ]),
+  ];
+  const incomingClosedGlNonZeroMonths = new Set<string>();
+  for (const e of pnl.entries) {
+    if (e.source_kind === "closed_gl" && Math.abs(Number(e.amount) || 0) >= 0.005) {
+      incomingClosedGlNonZeroMonths.add(e.period_month);
+    }
+  }
+
+  const protectedClosedMonths = new Set<string>();
+  const existingClosedSet = new Set<string>();
+  const incomingClosedYmCandidates: string[] = [];
+  if (pnl.closing_dates?.accounting_close) {
+    incomingClosedYmCandidates.push(pnl.closing_dates.accounting_close.slice(0, 7));
+  }
   for (const ms of pnl.month_statuses) {
+    if (ms.accounting_close_date) incomingClosedYmCandidates.push(ms.accounting_close_date.slice(0, 7));
+    if (ms.status === "closed_gl" || ms.has_close_month) incomingClosedYmCandidates.push(ms.period_month);
+  }
+  for (const ym of incomingClosedGlNonZeroMonths) {
+    incomingClosedYmCandidates.push(ym);
+  }
+  const incomingMaxClosedYm =
+    incomingClosedYmCandidates.length > 0 ? [...incomingClosedYmCandidates].sort().at(-1)! : null;
+
+  if (incomingMonths.length > 0) {
+    const existingClosed = await tx.$queryRaw<
+      { period_month: string; accounting_close_date: string | null }[]
+    >`
+      SELECT ms.period_month,
+             ms.accounting_close_date::text AS accounting_close_date
+      FROM public.vhp_pnl_month_status ms
+      WHERE ms.property_id = ${propertyId}::uuid
+        AND ms.period_month = ANY(${incomingMonths}::text[])
+        AND ms.status = 'closed_gl'
+        AND EXISTS (
+          SELECT 1
+          FROM public.vhp_pnl_entries e
+          WHERE e.property_id = ms.property_id
+            AND e.period_month = ms.period_month
+            AND e.source_kind = 'closed_gl'
+            AND abs(e.amount) >= 0.005
+        )
+    `;
+    for (const row of existingClosed) {
+      existingClosedSet.add(row.period_month);
+      if (!incomingMaxClosedYm || row.period_month <= incomingMaxClosedYm) {
+        protectedClosedMonths.add(row.period_month);
+      }
+    }
+  }
+
+  // 1. Upsert status tutup buku per bulan secara idempoten (tahan anti-downgrade).
+  const blockedDowngradeMonths = new Set<string>();
+  for (const ms of pnl.month_statuses) {
+    if (protectedClosedMonths.has(ms.period_month) && ms.status !== "closed_gl") {
+      blockedDowngradeMonths.add(ms.period_month);
+      warnings.push(
+        `Guard anti-downgrade P&L: status closed_gl bulan ${ms.period_month} dipertahankan (menolak penurunan ke ${ms.status}).`,
+      );
+      continue;
+    }
+    const guardNotDowngradingClosed =
+      ms.status !== "closed_gl" && protectedClosedMonths.has(ms.period_month)
+        ? Prisma.sql`AND public.vhp_pnl_month_status.status <> 'closed_gl'`
+        : Prisma.empty;
     await tx.$executeRaw`
       INSERT INTO public.vhp_pnl_month_status (
         property_id, period_month, status,
@@ -2719,31 +2894,52 @@ async function persistPnlStream(
         data_through = EXCLUDED.data_through,
         version = public.vhp_pnl_month_status.version + 1,
         synced_at = now()
-      WHERE public.vhp_pnl_month_status.status IS DISTINCT FROM EXCLUDED.status
-         OR public.vhp_pnl_month_status.has_close_month IS DISTINCT FROM EXCLUDED.has_close_month
-         OR public.vhp_pnl_month_status.has_out_to_gl IS DISTINCT FROM EXCLUDED.has_out_to_gl
-         OR public.vhp_pnl_month_status.has_jv_inv IS DISTINCT FROM EXCLUDED.has_jv_inv
-         OR public.vhp_pnl_month_status.has_rcv_to_gl IS DISTINCT FROM EXCLUDED.has_rcv_to_gl
-         OR public.vhp_pnl_month_status.has_payroll IS DISTINCT FROM EXCLUDED.has_payroll
-         OR public.vhp_pnl_month_status.accounting_close_date IS DISTINCT FROM EXCLUDED.accounting_close_date
-         OR public.vhp_pnl_month_status.inventory_gl_date IS DISTINCT FROM EXCLUDED.inventory_gl_date
-         OR public.vhp_pnl_month_status.rcv_gl_date IS DISTINCT FROM EXCLUDED.rcv_gl_date
-         OR public.vhp_pnl_month_status.data_through IS DISTINCT FROM EXCLUDED.data_through
+      WHERE (
+        public.vhp_pnl_month_status.status IS DISTINCT FROM EXCLUDED.status
+        OR public.vhp_pnl_month_status.has_close_month IS DISTINCT FROM EXCLUDED.has_close_month
+        OR public.vhp_pnl_month_status.has_out_to_gl IS DISTINCT FROM EXCLUDED.has_out_to_gl
+        OR public.vhp_pnl_month_status.has_jv_inv IS DISTINCT FROM EXCLUDED.has_jv_inv
+        OR public.vhp_pnl_month_status.has_rcv_to_gl IS DISTINCT FROM EXCLUDED.has_rcv_to_gl
+        OR public.vhp_pnl_month_status.has_payroll IS DISTINCT FROM EXCLUDED.has_payroll
+        OR public.vhp_pnl_month_status.accounting_close_date IS DISTINCT FROM EXCLUDED.accounting_close_date
+        OR public.vhp_pnl_month_status.inventory_gl_date IS DISTINCT FROM EXCLUDED.inventory_gl_date
+        OR public.vhp_pnl_month_status.rcv_gl_date IS DISTINCT FROM EXCLUDED.rcv_gl_date
+        OR public.vhp_pnl_month_status.data_through IS DISTINCT FROM EXCLUDED.data_through
+      )
+      ${guardNotDowngradingClosed}
     `;
   }
 
   // 2. Ganti baris fakta secara penuh untuk setiap bulan yang dikirim (mencegah baris hantu bila semua voucher/stock-out
-  //    dibatalkan menjadi 0 baris), serta bersihkan stock_out/store_transfer lama pada bulan yang sudah tutup buku.
+  //    dibatalkan menjadi 0 baris), sambil melindungi baris closed_gl bulan tertutup agar tidak terhapus oleh payload kosong.
   const replaceKeys = new Set<string>();
   for (const e of pnl.entries) {
+    if (blockedDowngradeMonths.has(e.period_month)) {
+      continue;
+    }
+    if (
+      e.source_kind === "closed_gl" &&
+      protectedClosedMonths.has(e.period_month) &&
+      !incomingClosedGlNonZeroMonths.has(e.period_month)
+    ) {
+      continue;
+    }
     replaceKeys.add(`${e.period_month}|${e.source_kind}`);
   }
   for (const ms of pnl.month_statuses) {
+    if (blockedDowngradeMonths.has(ms.period_month)) {
+      continue;
+    }
     if (ms.has_close_month) {
-      replaceKeys.add(`${ms.period_month}|closed_gl`);
+      if (!protectedClosedMonths.has(ms.period_month) || incomingClosedGlNonZeroMonths.has(ms.period_month)) {
+        replaceKeys.add(`${ms.period_month}|closed_gl`);
+      }
       replaceKeys.add(`${ms.period_month}|stock_out`);
       replaceKeys.add(`${ms.period_month}|store_transfer`);
     } else {
+      if (existingClosedSet.has(ms.period_month) && !protectedClosedMonths.has(ms.period_month)) {
+        replaceKeys.add(`${ms.period_month}|closed_gl`);
+      }
       replaceKeys.add(`${ms.period_month}|gl_journal`);
       replaceKeys.add(`${ms.period_month}|stock_out`);
       replaceKeys.add(`${ms.period_month}|store_transfer`);
@@ -2760,7 +2956,15 @@ async function persistPnlStream(
   }
 
   // 3. Sisipkan baris P&L terbaru secara chunked.
-  const rows: PnlEntryInput[] = pnl.entries;
+  const rows: PnlEntryInput[] = pnl.entries.filter(
+    (r) =>
+      !blockedDowngradeMonths.has(r.period_month) &&
+      !(
+        r.source_kind === "closed_gl" &&
+        protectedClosedMonths.has(r.period_month) &&
+        !incomingClosedGlNonZeroMonths.has(r.period_month)
+      ),
+  );
   for (let i = 0; i < rows.length; i += INSERT_CHUNK) {
     const batch = rows.slice(i, i + INSERT_CHUNK);
     const values = batch.map(
@@ -2789,6 +2993,8 @@ async function persistPnlStream(
       VALUES ${Prisma.join(values)}
     `;
   }
+
+  return { warnings };
 }
 
 /**
@@ -3460,6 +3666,7 @@ async function processPosSalesAuditAndConsumption(
   periodEnd: string,
   costBasisParam1024Override?: number | null,
   openingHintMap?: ReadonlyMap<string, number>,
+  activeVhpInventoryPeriodMonth?: string | null,
 ): Promise<{
   ready: boolean;
   mutated: boolean;
@@ -3505,8 +3712,20 @@ async function processPosSalesAuditAndConsumption(
     };
   }
 
+  const today = todayISO();
+  const targetPeriodMonths = [...new Set([`${posFrom.slice(0, 7)}-01`, `${posTo.slice(0, 7)}-01`])].sort();
+  for (const pm of targetPeriodMonths) {
+    await ensureProactiveWebStockMonthsTx(tx, propertyId, pm, {
+      todayIso: today,
+      actorLabel: "system:vhp-pos-out",
+      reasonPrefix: "Pembukaan otomatis bulan stok saat sinkron POS VHP",
+      activeVhpInventoryPeriodMonth: activeVhpInventoryPeriodMonth ?? null,
+    });
+  }
+
   const catalogs = await loadVhpRecipeCatalogsTx(tx, propertyId, {
     costBasisParam1024Override,
+    targetPeriodMonths,
   });
   if (!catalogs) {
     return {
@@ -3530,7 +3749,6 @@ async function processPosSalesAuditAndConsumption(
   // Lewati penulisan ulang hanya bila hash hasil audit + konsumsi identik untuk rentang [posFrom, posTo],
   // jumlah baris aktual di kedua tabel audit & konsumsi cocok, serta (saat autoPostOut aktif) tidak ada
   // baris konsumsi valid tertunda atau baris bahan kode lama yang masih terposting pada bulan 'web' terbuka.
-  const today = todayISO();
   const [prevAuditState, existingAuditCount, existingConsumptionCount, hasPendingOpenWebAutoPost] = await Promise.all([
     tx.$queryRaw<
       {
@@ -3568,7 +3786,7 @@ async function processPosSalesAuditAndConsumption(
         AND sale_date <= ${posTo}::date
     `,
     autoPostOut
-      ? hasPendingOpenWebPosOutTx(tx, propertyId, posFrom, posTo, today)
+      ? hasPendingOpenWebPosOutTx(tx, propertyId, posFrom, posTo, today, activeVhpInventoryPeriodMonth ?? null)
       : Promise.resolve(false),
   ]);
   const prevAudit = prevAuditState[0];
@@ -3609,6 +3827,7 @@ async function processPosSalesAuditAndConsumption(
     todayIso: today,
     actorLabel: "system:vhp-pos-out",
     openingHintMap,
+    activeVhpInventoryPeriodMonth: activeVhpInventoryPeriodMonth ?? null,
   });
 
   const affectedMonths = [
@@ -3638,7 +3857,9 @@ async function persistReportArchiveStream(
   tx: Prisma.TransactionClient,
   propertyId: string,
   ra: ReportArchiveStream,
-): Promise<void> {
+): Promise<{ warnings: string[] }> {
+  const warnings: string[] = [];
+
   // 1. Arsip harian NiteHist, OOO, dan resplan (upsert per tanggal secara idempoten).
   for (const day of ra.daily_archives) {
     const nhJson = JSON.stringify(day.nitehist_reports ?? {});
@@ -3668,44 +3889,170 @@ async function persistReportArchiveStream(
   }
 
   // 2. Master COA GL & saldo bulanan actual[0..11] + opening_balance (last-yr[11]) per tahun fiskal.
+  //    Mendukung banyak fiscal_year dalam satu payload, guard anti-zeroing per tahun fiskal, serta pelestarian
+  //    opening_balance lama ketika payload mengirim opening_balance = null/undefined (mis. baris last-yr tahun lalu).
   if (ra.gl_bs_accounts.length > 0) {
-    for (let i = 0; i < ra.gl_bs_accounts.length; i += INSERT_CHUNK) {
-      const batch = ra.gl_bs_accounts.slice(i, i + INSERT_CHUNK);
-      const values = batch.map(
-        (a) =>
-          Prisma.sql`(
-            ${propertyId}::uuid,
-            ${a.fiscal_year}::integer,
-            ${a.fibukonto},
-            ${a.account_name},
-            ${a.fs_type}::integer,
-            ${a.dept_no}::integer,
-            ${a.dept_name},
-            ${a.opening_balance ?? 0}::numeric,
-            ${JSON.stringify(a.actual_months ?? [])}::jsonb,
-            now()
-          )`,
+    const byFiscalYear = new Map<number, Map<string, ReportArchiveStream["gl_bs_accounts"][number]>>();
+    for (const a of ra.gl_bs_accounts) {
+      let fyMap = byFiscalYear.get(a.fiscal_year);
+      if (!fyMap) {
+        fyMap = new Map();
+        byFiscalYear.set(a.fiscal_year, fyMap);
+      }
+      fyMap.set(a.fibukonto, a);
+    }
+
+    for (const fiscalYear of [...byFiscalYear.keys()].sort((a, b) => a - b)) {
+      const fyAccounts = [...byFiscalYear.get(fiscalYear)!.values()];
+      const payloadActualAbsSum = fyAccounts.reduce(
+        (sum, a) => sum + (a.actual_months ?? []).reduce((s, v) => s + Math.abs(Number(v) || 0), 0),
+        0,
       );
-      await tx.$executeRaw`
-        INSERT INTO public.vhp_report_gl_bs_accounts (
-          property_id, fiscal_year, fibukonto, account_name, fs_type, dept_no, dept_name, opening_balance, actual_months, synced_at
-        )
-        VALUES ${Prisma.join(values)}
-        ON CONFLICT (property_id, fiscal_year, fibukonto) DO UPDATE SET
-          account_name = EXCLUDED.account_name,
-          fs_type = EXCLUDED.fs_type,
-          dept_no = EXCLUDED.dept_no,
-          dept_name = EXCLUDED.dept_name,
-          opening_balance = EXCLUDED.opening_balance,
-          actual_months = EXCLUDED.actual_months,
-          synced_at = now()
-        WHERE public.vhp_report_gl_bs_accounts.account_name IS DISTINCT FROM EXCLUDED.account_name
-           OR public.vhp_report_gl_bs_accounts.fs_type IS DISTINCT FROM EXCLUDED.fs_type
-           OR public.vhp_report_gl_bs_accounts.dept_no IS DISTINCT FROM EXCLUDED.dept_no
-           OR public.vhp_report_gl_bs_accounts.dept_name IS DISTINCT FROM EXCLUDED.dept_name
-           OR public.vhp_report_gl_bs_accounts.opening_balance IS DISTINCT FROM EXCLUDED.opening_balance
-           OR public.vhp_report_gl_bs_accounts.actual_months IS DISTINCT FROM EXCLUDED.actual_months
-      `;
+      let preserveExistingActualMonths = false;
+      if (payloadActualAbsSum < 0.005) {
+        const existingNonZero = await tx.$queryRaw<{ has_nonzero: boolean }[]>`
+          SELECT EXISTS (
+            SELECT 1
+            FROM public.vhp_report_gl_bs_accounts a,
+                 LATERAL jsonb_array_elements_text(
+                   CASE WHEN jsonb_typeof(a.actual_months) = 'array' THEN a.actual_months ELSE '[]'::jsonb END
+                 ) AS elem(val)
+            WHERE a.property_id = ${propertyId}::uuid
+              AND a.fiscal_year = ${fiscalYear}::integer
+              AND abs(elem.val::numeric) >= 0.005
+          ) AS has_nonzero
+        `;
+        if (existingNonZero[0]?.has_nonzero) {
+          preserveExistingActualMonths = true;
+          warnings.push(
+            `Guard anti-zeroing GL BS: payload actual_months tahun fiskal ${fiscalYear} seluruhnya nol sementara saldo non-nol sudah tersimpan; saldo bulanan tahun ${fiscalYear} dipertahankan.`,
+          );
+        }
+      }
+
+      const withOpening = fyAccounts.filter((a) => a.opening_balance !== null && a.opening_balance !== undefined);
+      const withoutOpening = fyAccounts.filter((a) => a.opening_balance === null || a.opening_balance === undefined);
+
+      // Batch A: baris dengan opening_balance eksplisit (angka) -> perbarui opening_balance via COALESCE.
+      for (let i = 0; i < withOpening.length; i += INSERT_CHUNK) {
+        const batch = withOpening.slice(i, i + INSERT_CHUNK);
+        const values = batch.map(
+          (a) =>
+            Prisma.sql`(
+              ${propertyId}::uuid,
+              ${a.fiscal_year}::integer,
+              ${a.fibukonto},
+              ${a.account_name},
+              ${a.fs_type}::integer,
+              ${a.dept_no}::integer,
+              ${a.dept_name},
+              ${a.opening_balance}::numeric,
+              ${JSON.stringify(a.actual_months ?? [])}::jsonb,
+              now()
+            )`,
+        );
+        if (preserveExistingActualMonths) {
+          await tx.$executeRaw`
+            INSERT INTO public.vhp_report_gl_bs_accounts (
+              property_id, fiscal_year, fibukonto, account_name, fs_type, dept_no, dept_name, opening_balance, actual_months, synced_at
+            )
+            VALUES ${Prisma.join(values)}
+            ON CONFLICT (property_id, fiscal_year, fibukonto) DO UPDATE SET
+              account_name = EXCLUDED.account_name,
+              fs_type = EXCLUDED.fs_type,
+              dept_no = EXCLUDED.dept_no,
+              dept_name = EXCLUDED.dept_name,
+              opening_balance = COALESCE(EXCLUDED.opening_balance, public.vhp_report_gl_bs_accounts.opening_balance),
+              synced_at = now()
+            WHERE public.vhp_report_gl_bs_accounts.account_name IS DISTINCT FROM EXCLUDED.account_name
+               OR public.vhp_report_gl_bs_accounts.fs_type IS DISTINCT FROM EXCLUDED.fs_type
+               OR public.vhp_report_gl_bs_accounts.dept_no IS DISTINCT FROM EXCLUDED.dept_no
+               OR public.vhp_report_gl_bs_accounts.dept_name IS DISTINCT FROM EXCLUDED.dept_name
+               OR public.vhp_report_gl_bs_accounts.opening_balance IS DISTINCT FROM COALESCE(EXCLUDED.opening_balance, public.vhp_report_gl_bs_accounts.opening_balance)
+          `;
+        } else {
+          await tx.$executeRaw`
+            INSERT INTO public.vhp_report_gl_bs_accounts (
+              property_id, fiscal_year, fibukonto, account_name, fs_type, dept_no, dept_name, opening_balance, actual_months, synced_at
+            )
+            VALUES ${Prisma.join(values)}
+            ON CONFLICT (property_id, fiscal_year, fibukonto) DO UPDATE SET
+              account_name = EXCLUDED.account_name,
+              fs_type = EXCLUDED.fs_type,
+              dept_no = EXCLUDED.dept_no,
+              dept_name = EXCLUDED.dept_name,
+              opening_balance = COALESCE(EXCLUDED.opening_balance, public.vhp_report_gl_bs_accounts.opening_balance),
+              actual_months = EXCLUDED.actual_months,
+              synced_at = now()
+            WHERE public.vhp_report_gl_bs_accounts.account_name IS DISTINCT FROM EXCLUDED.account_name
+               OR public.vhp_report_gl_bs_accounts.fs_type IS DISTINCT FROM EXCLUDED.fs_type
+               OR public.vhp_report_gl_bs_accounts.dept_no IS DISTINCT FROM EXCLUDED.dept_no
+               OR public.vhp_report_gl_bs_accounts.dept_name IS DISTINCT FROM EXCLUDED.dept_name
+               OR public.vhp_report_gl_bs_accounts.opening_balance IS DISTINCT FROM COALESCE(EXCLUDED.opening_balance, public.vhp_report_gl_bs_accounts.opening_balance)
+               OR public.vhp_report_gl_bs_accounts.actual_months IS DISTINCT FROM EXCLUDED.actual_months
+          `;
+        }
+      }
+
+      // Batch B: baris dengan opening_balance = null/undefined -> sisipkan 0 untuk baris baru (kolom NOT NULL),
+      // namun JANGAN pernah menimpa opening_balance yang sudah tersimpan saat konflik (setara COALESCE(NULL, existing)).
+      for (let i = 0; i < withoutOpening.length; i += INSERT_CHUNK) {
+        const batch = withoutOpening.slice(i, i + INSERT_CHUNK);
+        const values = batch.map(
+          (a) =>
+            Prisma.sql`(
+              ${propertyId}::uuid,
+              ${a.fiscal_year}::integer,
+              ${a.fibukonto},
+              ${a.account_name},
+              ${a.fs_type}::integer,
+              ${a.dept_no}::integer,
+              ${a.dept_name},
+              0::numeric,
+              ${JSON.stringify(a.actual_months ?? [])}::jsonb,
+              now()
+            )`,
+        );
+        if (preserveExistingActualMonths) {
+          await tx.$executeRaw`
+            INSERT INTO public.vhp_report_gl_bs_accounts (
+              property_id, fiscal_year, fibukonto, account_name, fs_type, dept_no, dept_name, opening_balance, actual_months, synced_at
+            )
+            VALUES ${Prisma.join(values)}
+            ON CONFLICT (property_id, fiscal_year, fibukonto) DO UPDATE SET
+              account_name = EXCLUDED.account_name,
+              fs_type = EXCLUDED.fs_type,
+              dept_no = EXCLUDED.dept_no,
+              dept_name = EXCLUDED.dept_name,
+              opening_balance = COALESCE(NULL::numeric, public.vhp_report_gl_bs_accounts.opening_balance),
+              synced_at = now()
+            WHERE public.vhp_report_gl_bs_accounts.account_name IS DISTINCT FROM EXCLUDED.account_name
+               OR public.vhp_report_gl_bs_accounts.fs_type IS DISTINCT FROM EXCLUDED.fs_type
+               OR public.vhp_report_gl_bs_accounts.dept_no IS DISTINCT FROM EXCLUDED.dept_no
+               OR public.vhp_report_gl_bs_accounts.dept_name IS DISTINCT FROM EXCLUDED.dept_name
+          `;
+        } else {
+          await tx.$executeRaw`
+            INSERT INTO public.vhp_report_gl_bs_accounts (
+              property_id, fiscal_year, fibukonto, account_name, fs_type, dept_no, dept_name, opening_balance, actual_months, synced_at
+            )
+            VALUES ${Prisma.join(values)}
+            ON CONFLICT (property_id, fiscal_year, fibukonto) DO UPDATE SET
+              account_name = EXCLUDED.account_name,
+              fs_type = EXCLUDED.fs_type,
+              dept_no = EXCLUDED.dept_no,
+              dept_name = EXCLUDED.dept_name,
+              opening_balance = COALESCE(NULL::numeric, public.vhp_report_gl_bs_accounts.opening_balance),
+              actual_months = EXCLUDED.actual_months,
+              synced_at = now()
+            WHERE public.vhp_report_gl_bs_accounts.account_name IS DISTINCT FROM EXCLUDED.account_name
+               OR public.vhp_report_gl_bs_accounts.fs_type IS DISTINCT FROM EXCLUDED.fs_type
+               OR public.vhp_report_gl_bs_accounts.dept_no IS DISTINCT FROM EXCLUDED.dept_no
+               OR public.vhp_report_gl_bs_accounts.dept_name IS DISTINCT FROM EXCLUDED.dept_name
+               OR public.vhp_report_gl_bs_accounts.actual_months IS DISTINCT FROM EXCLUDED.actual_months
+          `;
+        }
+      }
     }
   }
 
@@ -3751,9 +4098,14 @@ async function persistReportArchiveStream(
     }
   }
 
-  // 4. Header voucher GL aktif (termasuk General Cashier jtype=5 untuk R177).
-  const voucherMonths = new Set<string>(ra.covered_movement_months ?? []);
+  // 4. Header voucher GL aktif (termasuk General Cashier jtype=5 untuk R177), PK (property_id, entry_date, jnr) sesuai migrasi 0142.
+  const voucherByKey = new Map<string, ReportArchiveStream["gl_vouchers"][number]>();
   for (const v of ra.gl_vouchers) {
+    voucherByKey.set(`${v.entry_date}|${v.jnr}`, v);
+  }
+  const dedupedVouchers = [...voucherByKey.values()];
+  const voucherMonths = new Set<string>(ra.covered_movement_months ?? []);
+  for (const v of dedupedVouchers) {
     voucherMonths.add(v.entry_date.slice(0, 7));
   }
   if (voucherMonths.size > 0) {
@@ -3763,8 +4115,8 @@ async function persistReportArchiveStream(
       WHERE property_id = ${propertyId}::uuid
         AND to_char(entry_date, 'YYYY-MM') = ANY(${vMonthArr}::text[])
     `;
-    for (let i = 0; i < ra.gl_vouchers.length; i += INSERT_CHUNK) {
-      const batch = ra.gl_vouchers.slice(i, i + INSERT_CHUNK);
+    for (let i = 0; i < dedupedVouchers.length; i += INSERT_CHUNK) {
+      const batch = dedupedVouchers.slice(i, i + INSERT_CHUNK);
       const values = batch.map(
         (v) =>
           Prisma.sql`(
@@ -3784,8 +4136,7 @@ async function persistReportArchiveStream(
           property_id, jnr, entry_date, jtype, refno, description, debit, credit, synced_at
         )
         VALUES ${Prisma.join(values)}
-        ON CONFLICT (property_id, jnr) DO UPDATE SET
-          entry_date = EXCLUDED.entry_date,
+        ON CONFLICT (property_id, entry_date, jnr) DO UPDATE SET
           jtype = EXCLUDED.jtype,
           refno = EXCLUDED.refno,
           description = EXCLUDED.description,
@@ -3855,6 +4206,8 @@ async function persistReportArchiveStream(
          OR public.vhp_report_master_snapshot.inventory_articles_count IS DISTINCT FROM EXCLUDED.inventory_articles_count
     `;
   }
+
+  return { warnings };
 }
 
 async function upsertSyncStateRow(
@@ -5190,13 +5543,13 @@ export async function ingestVhpCloudPayload(
         const willWriteInventoryAudit = Boolean(streams.inventory_audit);
         // Hitung setiap penulis stok sebagai entitas terpisah (termasuk persistInventoryAuditAlertsTx + reconcilePosOutWithObsoleteAlertsTx
         // pada POST mandiri inventory_audit) agar kunci sheet_sync:* selalu diambil alfabetis penuh dan bebas deadlock AB-BA.
-        if (
+        const preLockedAllStores =
           Number(willWriteReceiving) +
             Number(willWriteTransfers) +
             Number(willWritePosOut) +
             Number(willWriteInventoryAudit) >=
-          2
-        ) {
+          2;
+        if (preLockedAllStores) {
           const allStoresSorted = [...WEB_STOCK_STORES].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
           await tx.$executeRaw`
             WITH ordered AS MATERIALIZED (
@@ -5208,6 +5561,16 @@ export async function ingestVhpCloudPayload(
             FROM ordered
           `;
         }
+
+        const needsActiveVhpInventoryPeriod =
+          willWriteReceiving ||
+          Boolean(streams.inventory_transfers) ||
+          Boolean(streams.pos_journal) ||
+          posCatalogAffected ||
+          Boolean(streams.inventory_audit);
+        const activeVhpInventoryPeriodMonth = needsActiveVhpInventoryPeriod
+          ? await loadActiveVhpInventoryPeriodMonthTx(tx, propertyId, todayISO(), streams.inventory_audit)
+          : null;
 
         let openingHintMap: Map<string, number> | undefined;
         if (payload.opening_hints && payload.opening_hints.length > 0) {
@@ -5236,6 +5599,7 @@ export async function ingestVhpCloudPayload(
               periodStart,
               periodEnd,
               openingHintMap,
+              activeVhpInventoryPeriodMonth,
             );
             dailyInventoryPosted += invRes.posted + invRes.pruned;
             await tx.$executeRawUnsafe("RELEASE SAVEPOINT vhp_daily_inv_post");
@@ -5266,6 +5630,7 @@ export async function ingestVhpCloudPayload(
               periodStart,
               periodEnd,
               openingHintMap,
+              activeVhpInventoryPeriodMonth,
             );
             if (transfersSyncResult.skippedSchemaNotReady) {
               warnings.push("Kolom/indeks sinkron transfer VHP belum tersedia (migrasi 0117 belum diterapkan).");
@@ -5307,7 +5672,10 @@ export async function ingestVhpCloudPayload(
           `;
           const prevPnlHash = prevPnlState[0]?.content_hash ?? null;
           if (prevPnlHash !== pnlHash) {
-            await persistPnlStream(tx, propertyId, streams.pnl);
+            const pnlPersistRes = await persistPnlStream(tx, propertyId, streams.pnl);
+            if (pnlPersistRes.warnings.length > 0) {
+              warnings.push(...pnlPersistRes.warnings);
+            }
             pnlChanged = true;
           }
         }
@@ -5341,6 +5709,7 @@ export async function ingestVhpCloudPayload(
               periodEnd,
               payloadParam1024,
               openingHintMap,
+              activeVhpInventoryPeriodMonth,
             );
             if (posAuditResult.ready) {
               if (posAuditResult.mutated) posAuditMutated = true;
@@ -5385,6 +5754,10 @@ export async function ingestVhpCloudPayload(
               propertyId,
               payloadParam1024,
               coveredRange,
+              {
+                locksAlreadyHeld: preLockedAllStores,
+                activeVhpInventoryPeriodMonth,
+              },
             );
             if (recalcRes.ready && recalcRes.mutated) {
               posAuditMutated = true;
@@ -5417,7 +5790,12 @@ export async function ingestVhpCloudPayload(
         if (streams.inventory_audit) {
           await tx.$executeRawUnsafe("SAVEPOINT vhp_inventory_audit_persist");
           try {
-            inventoryAuditResult = await persistInventoryAuditAlertsTx(tx, propertyId, streams.inventory_audit);
+            inventoryAuditResult = await persistInventoryAuditAlertsTx(
+              tx,
+              propertyId,
+              streams.inventory_audit,
+              activeVhpInventoryPeriodMonth,
+            );
             if (!inventoryAuditResult.ready) {
               warnings.push("Tabel vhp_inventory_audit_alerts belum tersedia (migrasi 0117 belum diterapkan).");
             } else {
@@ -5449,6 +5827,7 @@ export async function ingestVhpCloudPayload(
                 todayIso: todayISO(),
                 actorLabel: "system:vhp-audit-reconcile",
                 openingHintMap,
+                activeVhpInventoryPeriodMonth,
               });
               if (recRes.outPostedCount > 0 || recRes.outDeletedCount > 0) {
                 posAuditMutated = true;
@@ -5472,6 +5851,7 @@ export async function ingestVhpCloudPayload(
 
         // Perbarui status per-stream pada vhp_cloud_sync_state (termasuk occupancy, finance, pnl & katalog bebas PII)
         let reportArchiveChanged = false;
+        let reportArchiveWarnings: string[] = [];
         let prevRaSummary: Record<string, unknown> = {};
         let prevRaContentHash: string | null = null;
         const prevRaDailyChunkHashes: Record<string, string> = {};
@@ -5524,7 +5904,11 @@ export async function ingestVhpCloudPayload(
                   : null
                 : prevRaState[0]?.content_hash ?? null;
           if (prevMatchingHash !== reportArchiveHash) {
-            await persistReportArchiveStream(tx, propertyId, streams.report_archive);
+            const raPersistRes = await persistReportArchiveStream(tx, propertyId, streams.report_archive);
+            reportArchiveWarnings = raPersistRes.warnings;
+            if (reportArchiveWarnings.length > 0) {
+              warnings.push(...reportArchiveWarnings);
+            }
             reportArchiveChanged = true;
           }
         }
@@ -5776,7 +6160,7 @@ export async function ingestVhpCloudPayload(
             : prevGlBizDate;
           streamSummaries.push({
             stream: "report-archive",
-            status: "ok",
+            status: reportArchiveWarnings.length > 0 ? "partial" : "ok",
             summary: {
               private_archive_only: true,
               business_date: streams.report_archive.business_date,
@@ -5793,6 +6177,7 @@ export async function ingestVhpCloudPayload(
                 : Number(prevRaSummary.bs_movement_rows ?? 0),
               voucher_rows: hasGlMaster ? streams.report_archive.gl_vouchers.length : Number(prevRaSummary.voucher_rows ?? 0),
               has_master: hasGlMaster ? streams.report_archive.master_snapshot !== null : Boolean(prevRaSummary.has_master),
+              ...(reportArchiveWarnings.length > 0 ? { anti_zeroing_warnings: reportArchiveWarnings } : {}),
               ...(nextDailyHash ? { daily_hash: nextDailyHash } : {}),
               ...(nextDailyChunkHashes ? { daily_chunk_hashes: nextDailyChunkHashes } : {}),
               ...(nextGlMasterHash ? { gl_master_hash: nextGlMasterHash } : {}),

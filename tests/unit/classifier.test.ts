@@ -13,6 +13,8 @@ import {
   type ClassifierInput,
 } from "../../src/lib/market/classifier";
 
+const D7_SNAPSHOT_REFERENCE_DATE = new Date("2026-11-13T00:00:00.000Z");
+
 test("D7 - Evaluasi Presisi pada Dataset Berlabel Artikel Asli", () => {
   const fixturePath = path.resolve(process.cwd(), "tests/fixtures/news-eval-dataset.json");
   assert.ok(fs.existsSync(fixturePath), "Fixture evaluasi news-eval-dataset.json wajib ada");
@@ -41,8 +43,12 @@ test("D7 - Evaluasi Presisi pada Dataset Berlabel Artikel Asli", () => {
   let categoryMatches = 0;
 
   for (const item of dataset.items) {
-    const isRel = isMarketRelevant(item);
-    const classification = fallbackClassification(item);
+    const evaluatedItem: ClassifierInput = {
+      ...item,
+      referenceDate: D7_SNAPSHOT_REFERENCE_DATE,
+    };
+    const isRel = isMarketRelevant(evaluatedItem);
+    const classification = fallbackClassification(evaluatedItem);
 
     if (item.expectedRelevant) {
       if (isRel) {
@@ -190,7 +196,9 @@ test("D7 - Perhitungan relevanceScore Dinamis (Bukan Default 50)", () => {
     },
   ];
 
-  const scores = articles.map((a) => fallbackClassification(a).relevanceScore);
+  const scores = articles.map(
+    (a) => fallbackClassification({ ...a, referenceDate: D7_SNAPSHOT_REFERENCE_DATE }).relevanceScore
+  );
 
   console.log("\nSkor Relevansi Dinamis Aktual:", scores);
 
@@ -210,16 +218,19 @@ test("D7 - Saringan Tanggal Event Kedaluwarsa (Expired Events)", () => {
     title: "Festival Budaya Pesisir Anyer 2024 Sukses Tarik Ribuan Wisatawan",
     text: "Pentas seni debus dan lomba perahu dayung Anyer tahun 2024 telah berakhir dengan penyerahan piala.",
     publishedAt: "2024-08-15T00:00:00.000Z",
+    referenceDate: D7_SNAPSHOT_REFERENCE_DATE,
   };
   const pastEvent2025: ClassifierInput = {
     title: "Perayaan Malam Tahun Baru 2025 di Pantai Anyer Berlangsung Meriah",
     text: "Pesta kembang api pergantian malam tahun baru 2025 di pesisir Anyer dipadati pelancong.",
     publishedAt: "2025-01-01T00:00:00.000Z",
+    referenceDate: D7_SNAPSHOT_REFERENCE_DATE,
   };
   const currentEvent2026: ClassifierInput = {
     title: "Anyer Krakatau Culture Festival Siap Digelar November 2026 Menampilkan Musik dan Parade Budaya",
     text: "Pemkab Serang mematangkan persiapan event tahunan Anyer Krakatau Culture Festival.",
     publishedAt: "2026-10-14T00:00:00.000Z",
+    referenceDate: D7_SNAPSHOT_REFERENCE_DATE,
   };
 
   assert.equal(isExpiredEvent(pastEvent2024), true, "Event 2024 harus terdeteksi kedaluwarsa");

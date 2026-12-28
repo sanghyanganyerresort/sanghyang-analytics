@@ -119,8 +119,8 @@ describe("getUnifiedDashboardData isolasi akun eksekutif (Direksi & GM)", () => 
     mocks.getDmlMrLines.mockRejectedValue(new Error("Sheets tidak boleh dipanggil untuk eksekutif"));
   });
 
-  it("Direksi (owner/direksi) tidak membaca Google Sheets (HK/DML/Store) dan tidak membawa pengingat Google Sheets", async () => {
-    for (const username of ["owner", "direksi"]) {
+  it("Direksi (direksi) tidak membaca Google Sheets (HK/DML/Store) dan tidak membawa pengingat Google Sheets", async () => {
+    for (const username of ["direksi"]) {
       vi.clearAllMocks();
       mocks.currentUser.mockResolvedValue({
         id: `u-${username}`,
@@ -150,11 +150,11 @@ describe("getUnifiedDashboardData isolasi akun eksekutif (Direksi & GM)", () => 
 
   it("Direksi/GM tetap mendapat reminders VHP-only meskipun periode tutup buku lama tidak memiliki query.data", async () => {
     mocks.currentUser.mockResolvedValue({
-      id: "u-owner",
+      id: "u-direksi",
       role: "staff",
       propertyId: "prop-1",
       propertyName: "Sanghyang Indah Spa Resort",
-      username: "owner",
+      username: "direksi",
     });
     mocks.getPresentationData.mockResolvedValueOnce({
       allMeetings: [

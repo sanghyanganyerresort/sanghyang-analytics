@@ -241,6 +241,16 @@ export interface GmNegativeStockDepartment {
   itemCount: number;
   worstStock: number;
   items: GmNegativeStockItem[];
+  /** Bulan sumber data stok (`YYYY-MM-01`); dapat berupa bulan sebelumnya bila departemen belum membuka bulan berjalan. */
+  sourcePeriodMonth?: string | null;
+  /** True bila stok minus departemen ini dibaca dari bulan sebelumnya karena bulan berjalan belum dibuka. */
+  isPreviousMonth?: boolean;
+}
+
+export interface GmNegativeStockPreviousMonthStore {
+  store: WebStockStore;
+  storeLabel: string;
+  periodMonth: string;
 }
 
 export interface GmManualInputComplianceRow {
@@ -294,6 +304,8 @@ export interface GmDepartmentsSection {
   totalNegativeItems: number;
   affectedDepartmentCount: number;
   negativeStockDepartments: GmNegativeStockDepartment[];
+  /** Daftar departemen yang belum membuka bulan berjalan sehingga pantauan stok minusnya masih memakai bulan sebelumnya. */
+  negativeStockPreviousMonthStores?: GmNegativeStockPreviousMonthStore[];
   staleManualInputCount: number;
   manualInputCompliance: GmManualInputComplianceRow[];
   woAttentionCount: number;
@@ -713,25 +725,67 @@ export function buildGmDmlSummary(
   };
 }
 
+const SHORT_MONTHS_ID = [
+  "Jan",
+  "Feb",
+  "Mar",
+  "Apr",
+  "Mei",
+  "Jun",
+  "Jul",
+  "Agu",
+  "Sep",
+  "Okt",
+  "Nov",
+  "Des",
+] as const;
+
+function formatShortMonthId(periodMonth: string): string {
+  const m = Number(periodMonth.slice(5, 7));
+  const y = periodMonth.slice(0, 4);
+  if (!Number.isInteger(m) || m < 1 || m > 12 || !/^\d{4}$/.test(y)) return periodMonth;
+  return `${SHORT_MONTHS_ID[m - 1]} ${y}`;
+}
+
 export interface NegativeStockRawRow {
   store: string;
+  period_month?: string | null;
   item_code: string;
   item_name: string;
   unit: string | null;
   stock_akhir: number | string | null;
 }
 
-/** Mengelompokkan item stok minus lintas 19 departemen aktif dari satu kueri gabungan. */
-export function summarizeNegativeStocks(rows: readonly NegativeStockRawRow[]): {
+/** Mengelompokkan item stok minus lintas 19 departemen aktif dari satu kueri gabungan (memilih bulan terbaru <= requestedPeriodMonth per departemen). */
+export function summarizeNegativeStocks(
+  rows: readonly NegativeStockRawRow[],
+  requestedPeriodMonth?: string | null,
+): {
   totalNegativeItems: number;
   affectedDepartmentCount: number;
   departments: GmNegativeStockDepartment[];
 } {
   const allowedSet = new Set<string>(TRANSFER_DESTINATION_STORES);
+  // Pastikan tiap departemen hanya mengambil 1 bulan terbaru (<= requestedPeriodMonth) bila baris lintas bulan ikut masuk.
+  const latestMonthByStore = new Map<WebStockStore, string>();
+  for (const r of rows) {
+    if (!allowedSet.has(r.store) || !isWebStockStore(r.store)) continue;
+    const pm = r.period_month ? String(r.period_month).slice(0, 10) : null;
+    if (!pm || !/^\d{4}-\d{2}-01$/.test(pm)) continue;
+    if (requestedPeriodMonth && pm > requestedPeriodMonth) continue;
+    const prev = latestMonthByStore.get(r.store);
+    if (!prev || pm > prev) latestMonthByStore.set(r.store, pm);
+  }
+
   const byStore = new Map<WebStockStore, GmNegativeStockItem[]>();
 
   for (const r of rows) {
     if (!allowedSet.has(r.store) || !isWebStockStore(r.store)) continue;
+    const pm = r.period_month ? String(r.period_month).slice(0, 10) : null;
+    const latestPm = latestMonthByStore.get(r.store);
+    if (pm && requestedPeriodMonth && pm > requestedPeriodMonth) continue;
+    if (pm && latestPm && pm !== latestPm) continue;
+
     const stockAkhir = Number(r.stock_akhir ?? 0);
     if (!Number.isFinite(stockAkhir) || stockAkhir >= 0) continue;
     const list = byStore.get(r.store) ?? [];
@@ -747,6 +801,10 @@ export function summarizeNegativeStocks(rows: readonly NegativeStockRawRow[]): {
   const departments: GmNegativeStockDepartment[] = [...byStore.entries()]
     .map(([store, items]) => {
       items.sort((a, b) => a.stockAkhir - b.stockAkhir || a.itemName.localeCompare(b.itemName, "id"));
+      const sourcePeriodMonth = latestMonthByStore.get(store) ?? requestedPeriodMonth ?? null;
+      const isPreviousMonth = Boolean(
+        requestedPeriodMonth && sourcePeriodMonth && sourcePeriodMonth < requestedPeriodMonth,
+      );
       return {
         store,
         storeLabel: storeDisplayName(store),
@@ -754,6 +812,8 @@ export function summarizeNegativeStocks(rows: readonly NegativeStockRawRow[]): {
         itemCount: items.length,
         worstStock: items[0]?.stockAkhir ?? 0,
         items,
+        ...(sourcePeriodMonth ? { sourcePeriodMonth } : {}),
+        ...(isPreviousMonth ? { isPreviousMonth: true } : {}),
       };
     })
     .sort(
@@ -1136,7 +1196,11 @@ export function formatWaFollowUpDepartments(section: GmDepartmentsSection, today
         .slice(0, 2)
         .map((it) => `${it.itemName} (${fmtQty(it.stockAkhir)}${it.unit ? ` ${it.unit}` : ""})`)
         .join(", ");
-      lines.push(`- ${dept.storeLabel}: ${dept.itemCount} barang minus${sample ? ` — mis. ${sample}` : ""}`);
+      const prevHint =
+        dept.isPreviousMonth && dept.sourcePeriodMonth
+          ? ` [data ${formatShortMonthId(dept.sourcePeriodMonth)}]`
+          : "";
+      lines.push(`- ${dept.storeLabel}${prevHint}: ${dept.itemCount} barang minus${sample ? ` — mis. ${sample}` : ""}`);
     }
     if (section.negativeStockDepartments.length > 12) {
       lines.push(`...dan ${section.negativeStockDepartments.length - 12} departemen lainnya.`);
@@ -1246,25 +1310,177 @@ async function queryRecentMaterialRequests(
   return (data ?? []) as RawMrRow[];
 }
 
+interface NegativeStockQueryResult {
+  rows: NegativeStockRawRow[];
+  previousMonthStores: GmNegativeStockPreviousMonthStore[];
+}
+
 async function queryNegativeStockRows(
   supabase: Awaited<ReturnType<typeof createClient>>,
   propertyId: string,
   periodMonth: string,
-): Promise<NegativeStockRawRow[]> {
-  const { data, error } = await supabase
-    .from("sheet_hk_items")
-    .select("store, item_code, item_name, unit, stock_akhir")
-    .eq("property_id", propertyId)
-    .eq("period_month", periodMonth)
-    .in("store", [...TRANSFER_DESTINATION_STORES])
-    .lt("stock_akhir", 0)
-    .order("stock_akhir", { ascending: true })
-    .limit(1000);
+): Promise<NegativeStockQueryResult> {
+  // Cari bulan aktif terbaru (<= requestedMonth) per departemen dari sheet_hk_months (tabel kecil, 1 baris/store/bulan)
+  // agar pada pagi 1 Jan sebelum bulan baru dibuka, GM tidak mendapat status "0 barang minus · Aman" palsu.
+  const latestMonthByStore = new Map<WebStockStore, string>();
+  const allowedSet = new Set<string>(TRANSFER_DESTINATION_STORES);
 
-  if (error) {
-    throw new Error(`Data stok minus gagal dibaca: ${error.message}`);
+  const buildMonthsQuery = () => {
+    const base = supabase
+      .from("sheet_hk_months")
+      .select("store, period_month")
+      .eq("property_id", propertyId)
+      .in("store", [...TRANSFER_DESTINATION_STORES]);
+    const bounded =
+      typeof (base as { lte?: unknown }).lte === "function" ? base.lte("period_month", periodMonth) : base;
+    return bounded.order("period_month", { ascending: false });
+  };
+
+  let monthRows: Array<{ store?: string | null; period_month?: string | null }> = [];
+  const monthsProbe = buildMonthsQuery();
+  if (typeof (monthsProbe as { range?: unknown }).range === "function") {
+    const seenStores = new Set<string>();
+    for (let from = 0; ; from += 1000) {
+      const pageRes = await buildMonthsQuery().range(from, from + 999);
+      if (pageRes.error) {
+        if (isMissingRelationError(pageRes.error)) {
+          monthRows = [];
+          break;
+        }
+        throw new Error(`Daftar bulan stok departemen gagal dibaca: ${pageRes.error.message}`);
+      }
+      const chunk = (pageRes.data ?? []) as Array<{ store?: string | null; period_month?: string | null }>;
+      monthRows.push(...chunk);
+      for (const r of chunk) {
+        const st = String(r.store ?? "");
+        const pm = String(r.period_month ?? "").slice(0, 10);
+        if (allowedSet.has(st) && /^\d{4}-\d{2}-01$/.test(pm) && pm <= periodMonth) {
+          seenStores.add(st);
+        }
+      }
+      // Karena terurut period_month DESC, begitu seluruh 19 store aktif sudah menemukan bulan terbarunya
+      // (atau halaman terakhir < 1000), pembacaan halaman berikutnya tidak lagi diperlukan.
+      if (chunk.length < 1000 || seenStores.size >= allowedSet.size) break;
+    }
+  } else {
+    const monthsRes = await monthsProbe.limit(1000);
+    if (monthsRes.error && !isMissingRelationError(monthsRes.error)) {
+      throw new Error(`Daftar bulan stok departemen gagal dibaca: ${monthsRes.error.message}`);
+    }
+    monthRows = (monthsRes.data ?? []) as Array<{ store?: string | null; period_month?: string | null }>;
   }
-  return (data ?? []) as unknown as NegativeStockRawRow[];
+
+  for (const row of monthRows) {
+    const store = String(row.store ?? "");
+    const pm = String(row.period_month ?? "").slice(0, 10);
+    if (!allowedSet.has(store) || !isWebStockStore(store)) continue;
+    if (!/^\d{4}-\d{2}-01$/.test(pm) || pm > periodMonth) continue;
+    const prev = latestMonthByStore.get(store);
+    if (!prev || pm > prev) {
+      latestMonthByStore.set(store, pm);
+    }
+  }
+
+  const previousMonthStores: GmNegativeStockPreviousMonthStore[] = [...latestMonthByStore.entries()]
+    .filter(([, pm]) => pm < periodMonth)
+    .map(([store, pm]) => ({
+      store,
+      storeLabel: storeDisplayName(store),
+      periodMonth: pm,
+    }))
+    .sort((a, b) => a.storeLabel.localeCompare(b.storeLabel, "id"));
+
+  if (latestMonthByStore.size > 0) {
+    // Kelompokkan store berdasarkan bulan terbarunya dan kueri per kelompok bulan agar baris bulan lama
+    // milik gudang yang sudah maju ke bulan baru (mis. 1 gudang di 2027-01, 18 gudang masih di 2026-12)
+    // tidak pernah ikut tertarik dan memakan kuota limit(1000) gudang lain.
+    const storesByMonth = new Map<string, WebStockStore[]>();
+    for (const [store, pm] of latestMonthByStore.entries()) {
+      const list = storesByMonth.get(pm) ?? [];
+      list.push(store);
+      storesByMonth.set(pm, list);
+    }
+
+    const monthBatches = await Promise.all(
+      [...storesByMonth.entries()].map(async ([pm, stores]) => {
+        const { data, error } = await supabase
+          .from("sheet_hk_items")
+          .select("store, period_month, item_code, item_name, unit, stock_akhir")
+          .eq("property_id", propertyId)
+          .in("period_month", [pm])
+          .in("store", stores)
+          .lt("stock_akhir", 0)
+          .order("stock_akhir", { ascending: true })
+          .limit(1000);
+
+        if (error) {
+          throw new Error(`Data stok minus gagal dibaca: ${error.message}`);
+        }
+        return (data ?? []) as unknown as NegativeStockRawRow[];
+      }),
+    );
+
+    const filtered: NegativeStockRawRow[] = [];
+    for (const batch of monthBatches) {
+      for (const r of batch) {
+        if (!allowedSet.has(r.store) || !isWebStockStore(r.store)) continue;
+        const expectedMonth = latestMonthByStore.get(r.store);
+        const rowMonth = r.period_month ? String(r.period_month).slice(0, 10) : null;
+        if (expectedMonth && rowMonth && rowMonth !== expectedMonth) continue;
+        filtered.push({
+          ...r,
+          period_month: rowMonth ?? expectedMonth ?? periodMonth,
+        });
+      }
+    }
+    return { rows: filtered, previousMonthStores };
+  }
+
+  // Fallback jika sheet_hk_months kosong (mis. mock tes lama atau lingkungan baru): baca langsung <= periodMonth.
+  const itemsQueryBase = supabase
+    .from("sheet_hk_items")
+    .select("store, period_month, item_code, item_name, unit, stock_akhir")
+    .eq("property_id", propertyId);
+
+  const itemsRes =
+    typeof (itemsQueryBase as { lte?: unknown }).lte === "function"
+      ? await itemsQueryBase
+          .lte("period_month", periodMonth)
+          .in("store", [...TRANSFER_DESTINATION_STORES])
+          .lt("stock_akhir", 0)
+          .order("stock_akhir", { ascending: true })
+          .limit(1000)
+      : await itemsQueryBase
+          .eq("period_month", periodMonth)
+          .in("store", [...TRANSFER_DESTINATION_STORES])
+          .lt("stock_akhir", 0)
+          .order("stock_akhir", { ascending: true })
+          .limit(1000);
+
+  if (itemsRes.error) {
+    throw new Error(`Data stok minus gagal dibaca: ${itemsRes.error.message}`);
+  }
+
+  const rawRows = (itemsRes.data ?? []) as unknown as NegativeStockRawRow[];
+  const fallbackLatestByStore = new Map<WebStockStore, string>();
+  for (const r of rawRows) {
+    if (!allowedSet.has(r.store) || !isWebStockStore(r.store)) continue;
+    const pm = r.period_month ? String(r.period_month).slice(0, 10) : null;
+    if (!pm || !/^\d{4}-\d{2}-01$/.test(pm) || pm > periodMonth) continue;
+    const prev = fallbackLatestByStore.get(r.store);
+    if (!prev || pm > prev) fallbackLatestByStore.set(r.store, pm);
+  }
+
+  const fallbackPrevStores: GmNegativeStockPreviousMonthStore[] = [...fallbackLatestByStore.entries()]
+    .filter(([, pm]) => pm < periodMonth)
+    .map(([store, pm]) => ({
+      store,
+      storeLabel: storeDisplayName(store),
+      periodMonth: pm,
+    }))
+    .sort((a, b) => a.storeLabel.localeCompare(b.storeLabel, "id"));
+
+  return { rows: rawRows, previousMonthStores: fallbackPrevStores };
 }
 
 async function queryManualMovements7d(
@@ -1406,7 +1622,7 @@ export async function loadGmDailyMonitorData(
     outgoingDiscrepanciesRaw,
     dmlSheetsAll,
     dmlWebMeta,
-    negativeStockRows,
+    negativeStockResult,
     manualMovementRows,
     engJobs,
     recentMrRaw,
@@ -1450,7 +1666,10 @@ export async function loadGmDailyMonitorData(
       sheetUpdatedAt: {},
       lineVersions: {},
     }),
-    capture("Stok minus departemen", queryNegativeStockRows(supabase, propertyId, periodMonth), []),
+    capture("Stok minus departemen", queryNegativeStockRows(supabase, propertyId, periodMonth), {
+      rows: [],
+      previousMonthStores: [],
+    }),
     capture("Kepatuhan input harian departemen", queryManualMovements7d(supabase, propertyId, sevenDaysAgo), []),
     capture("Daftar Work Order Engineering", listJobs(propertyId), []),
     capture("Daftar Material Request terbaru", queryRecentMaterialRequests(supabase, propertyId), []),
@@ -1504,7 +1723,7 @@ export async function loadGmDailyMonitorData(
 
   const purchasing = buildGmDmlSummary(activeDmlSheet, dmlReconciliation);
 
-  const negStock = summarizeNegativeStocks(negativeStockRows);
+  const negStock = summarizeNegativeStocks(negativeStockResult.rows, periodMonth);
   const manualCompliance = summarizeManualInputCompliance(manualMovementRows, todayIso);
   const woSummary = summarizeEngineeringWorkOrders(engJobs, todayIso);
 
@@ -1543,6 +1762,9 @@ export async function loadGmDailyMonitorData(
     totalNegativeItems: negStock.totalNegativeItems,
     affectedDepartmentCount: negStock.affectedDepartmentCount,
     negativeStockDepartments: negStock.departments,
+    ...(negativeStockResult.previousMonthStores.length > 0
+      ? { negativeStockPreviousMonthStores: negativeStockResult.previousMonthStores }
+      : {}),
     staleManualInputCount: manualCompliance.staleCount,
     manualInputCompliance: manualCompliance.rows,
     woAttentionCount: woSummary.attentionCount,

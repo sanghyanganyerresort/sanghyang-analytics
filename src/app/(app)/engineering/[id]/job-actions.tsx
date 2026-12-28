@@ -156,6 +156,8 @@ export function JobActions({
   actions,
   stockItems,
   stockMonthMode,
+  stockPendingAutoOpen,
+  stockSourcePeriodMonth,
   today,
   username,
   mrPrep,
@@ -166,6 +168,8 @@ export function JobActions({
   actions: JobAction[];
   stockItems: EngStockItem[];
   stockMonthMode: "web" | "sheet" | null;
+  stockPendingAutoOpen?: boolean;
+  stockSourcePeriodMonth?: string | null;
   today: string;
   username: string;
   mrPrep?: MrPrep | null;
@@ -272,7 +276,14 @@ export function JobActions({
           </div>
         )}
         {panel === "use_stock" && (
-          <UseStockForm items={stockItems} monthMode={stockMonthMode} pending={pending} onSubmit={(entries) => run(() => consumeEngStock(job.id, job.version, entries))} />
+          <UseStockForm
+            items={stockItems}
+            monthMode={stockMonthMode}
+            pendingAutoOpen={stockPendingAutoOpen}
+            sourcePeriodMonth={stockSourcePeriodMonth}
+            pending={pending}
+            onSubmit={(entries) => run(() => consumeEngStock(job.id, job.version, entries))}
+          />
         )}
         {panel === "create_mr" && (
           <MrForm job={job} prep={mrPrep ?? null} today={today} username={username} pending={pending} onSubmit={(p) => run(() => createEngMr(job.id, job.version, p))} />
@@ -508,14 +519,40 @@ export function StockUseConfirm({ count, pending, onConfirm, onBack }: { count: 
 const QTY_INPUT =
   "min-h-11 w-24 rounded-lg border border-cream-300 px-2 text-right text-base tabular-nums outline-none focus:border-navy-700 focus:ring-2 focus:ring-navy-100";
 
+const STOCK_MONTH_LABELS_ID = [
+  "Januari",
+  "Februari",
+  "Maret",
+  "April",
+  "Mei",
+  "Juni",
+  "Juli",
+  "Agustus",
+  "September",
+  "Oktober",
+  "November",
+  "Desember",
+] as const;
+
+function formatCarryOverMonthLabel(periodMonth: string | null | undefined): string | null {
+  if (!periodMonth || !/^\d{4}-\d{2}-01$/.test(periodMonth)) return null;
+  const m = Number(periodMonth.slice(5, 7));
+  if (!Number.isInteger(m) || m < 1 || m > 12) return null;
+  return `${STOCK_MONTH_LABELS_ID[m - 1]} ${periodMonth.slice(0, 4)}`;
+}
+
 export function UseStockForm({
   items,
   monthMode,
+  pendingAutoOpen,
+  sourcePeriodMonth,
   pending,
   onSubmit,
 }: {
   items: EngStockItem[];
   monthMode: "web" | "sheet" | null;
+  pendingAutoOpen?: boolean;
+  sourcePeriodMonth?: string | null;
   pending: boolean;
   onSubmit: (e: { itemCode: string; qty: number }[]) => void;
 }) {
@@ -533,6 +570,8 @@ export function UseStockForm({
   const currentPage = Math.min(page, pageCount - 1);
   const pageStart = currentPage * STOCK_PAGE_SIZE;
   const pageItems = matched.slice(pageStart, pageStart + STOCK_PAGE_SIZE);
+  const isPendingAutoOpen = pendingAutoOpen ?? (monthMode === null && items.length > 0);
+  const sourceMonthLabel = formatCarryOverMonthLabel(sourcePeriodMonth);
 
   if (monthMode === "sheet") {
     return (
@@ -545,7 +584,7 @@ export function UseStockForm({
   if (items.length === 0) {
     return (
       <p className="mt-3 rounded-xl bg-amber-50 px-3 py-2.5 text-sm text-amber-950">
-        {monthMode === "web"
+        {monthMode === "web" || pendingAutoOpen
           ? "Belum ada barang dengan stok di gudang Engineering bulan ini. Buat MR untuk barangnya."
           : "Stok Engineering bulan ini belum dibuka di Daily Inventory. Buka tab Engineering di Daily Inventory dulu agar stok bulan lalu terbawa."}
       </p>
@@ -577,6 +616,12 @@ export function UseStockForm({
   );
   return (
     <div className="mt-3 space-y-3">
+      {isPendingAutoOpen && (
+        <p data-pending-auto-open className="rounded-xl border border-sky-200 bg-sky-50 px-3 py-2.5 text-sm text-sky-950">
+          Stok bulan ini belum dibuka di Daily Inventory. Daftar di bawah memakai saldo akhir{" "}
+          {sourceMonthLabel ?? "bulan sebelumnya"}, dan bulan baru akan otomatis dibuka saat pemakaian disimpan.
+        </p>
+      )}
       <input type="search" value={query} onChange={(e) => { setQuery(e.target.value); setPage(0); }} placeholder="Cari nama barang" aria-label="Cari barang gudang Engineering" className={INPUT} />
       {/* Ponsel: kartu per barang supaya tidak perlu geser ke samping. */}
       <ul data-stock-cards className="space-y-2 sm:hidden">

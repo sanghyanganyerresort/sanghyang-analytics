@@ -101,10 +101,10 @@ describe("users server actions: changeOwnPassword, anti-duplikat createUser, & e
     else process.env.PASSWORD_ESCROW_KEY = prevEscrow;
   });
 
-  it("changeOwnPassword mengizinkan semua akun terlogin (gm, owner, devita, awi, demon, farras), mengabaikan userId dari formData (anti-IDOR), dan menyimpan escrow", async () => {
+  it("changeOwnPassword mengizinkan semua akun terlogin (gm, direksi, devita, awi, demon, farras), mengabaikan userId dari formData (anti-IDOR), dan menyimpan escrow", async () => {
     for (const account of [
       { id: "u-gm", username: "gm", role: "staff", expectedEmail: "gm@sanghyang-analytics.local" },
-      { id: "u-owner", username: "owner", role: "staff", expectedEmail: "owner@sanghyang-analytics.local" },
+      { id: "u-direksi", username: "direksi", role: "staff", expectedEmail: "direksi@sanghyang-analytics.local" },
       { id: "u-devita", username: "devita", role: "staff", expectedEmail: "devita@sanghyang-analytics.local" },
       { id: "u-awi", username: "awi", role: "staff", expectedEmail: "awi@sanghyang-analytics.local" },
       { id: "u-demon", username: "demon", role: "admin", expectedEmail: "demon@gmail.com" },
@@ -200,12 +200,20 @@ describe("users server actions: changeOwnPassword, anti-duplikat createUser, & e
     expect(mocks.upsertUserPasswordEscrow).not.toHaveBeenCalled();
   });
 
-  it("createUser menolak username terpetakan (demon), alias (direksi), dan akun dengan email kanonik yang sudah ada, serta menyimpan escrow untuk user baru", async () => {
-    for (const reserved of ["demon", "DEMON", "direksi", "Direksi"]) {
+  it("createUser menolak username terpetakan (demon), username pensiun (owner, kukuh), dan akun dengan email kanonik yang sudah ada (termasuk direksi), serta menyimpan escrow untuk user baru", async () => {
+    for (const reserved of ["demon", "DEMON", "owner", "OWNER", "kukuh", "Kukuh"]) {
       const res = await createUser(undefined, makeForm({ username: reserved, password: "Password123" }));
       expect(res?.error, reserved).toMatch(/sudah dipakai|alias/i);
       expect(mocks.adminCreateUser).not.toHaveBeenCalled();
     }
+
+    mocks.adminListUsers.mockResolvedValueOnce({
+      data: { users: [{ id: "u-direksi", email: "direksi@sanghyang-analytics.local" }] },
+      error: null,
+    });
+    const dupDireksiRes = await createUser(undefined, makeForm({ username: "Direksi", password: "Password123" }));
+    expect(dupDireksiRes).toEqual({ error: 'Username "direksi" sudah dipakai.' });
+    expect(mocks.adminCreateUser).not.toHaveBeenCalled();
 
     mocks.adminListUsers.mockResolvedValueOnce({
       data: { users: [{ id: "u-existing", email: "budi@sanghyang-analytics.local" }] },

@@ -172,7 +172,7 @@ describe("GET /api/export-meeting", () => {
       inventoryItems: [],
     };
 
-    for (const denied of ["owner", "direksi", "devita"]) {
+    for (const denied of ["direksi", "devita"]) {
       authState.user = {
         id: `u-${denied}`,
         role: "staff",

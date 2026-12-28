@@ -107,12 +107,12 @@ async function loadEngineeringJobs(
  */
 const STORE_TABS: { store: StockStore; label: string; title: string; sheetName: string; group?: { id: string; label: string } }[] = [
   { store: "main", label: "General Store (Main)", title: "General Store (Main Store)", sheetName: "Google Sheets Main Store" },
-  { store: "kitchen", label: "Main Kitchen", title: "Main Kitchen Storage", sheetName: "Google Sheets F&B, tab KITCHEN- 2026- gita" },
-  { store: "sg_food", label: "Food", title: "Sunset Grill Food", sheetName: "Google Sheets F&B, tab SG FOOD-2026- sg", group: { id: "sg", label: "Sunset Grill" } },
-  { store: "sg_bev", label: "Beverage", title: "Sunset Grill Beverage", sheetName: "Google Sheets F&B, tab SG BEV-2026- AJO", group: { id: "sg", label: "Sunset Grill" } },
+  { store: "kitchen", label: "Main Kitchen", title: "Main Kitchen Storage", sheetName: "Google Sheets F&B (Main Kitchen)" },
+  { store: "sg_food", label: "Food", title: "Sunset Grill Food", sheetName: "Google Sheets F&B (Sunset Grill Food)", group: { id: "sg", label: "Sunset Grill" } },
+  { store: "sg_bev", label: "Beverage", title: "Sunset Grill Beverage", sheetName: "Google Sheets F&B (Sunset Grill Beverage)", group: { id: "sg", label: "Sunset Grill" } },
   { store: "bar", label: "d'Bar Store", title: "d'Bar Store", sheetName: "Google Sheets Beverages, tab dbar" },
   { store: "dbc", label: "Dragon Beach Club (DBC)", title: "Dragon Beach Club (DBC)", sheetName: "Google Sheets Beverages, tab DBC" },
-  { store: "bistro", label: "d'Bistro", title: "d'Bistro Resto", sheetName: "Google Sheets F&B, tab BISTRO-2026- bistro" },
+  { store: "bistro", label: "d'Bistro", title: "d'Bistro Resto", sheetName: "Google Sheets F&B (d'Bistro)" },
   { store: "eng", label: "Engineering Store", title: "Engineering Store", sheetName: "Google Sheets Engineering" },
   // Only in the owner's stock PDFs (8 Dec 2026); no Google Sheet behind them.
   { store: "security", label: "Security", title: "Security", sheetName: "PDF stok pemilik" },
@@ -330,6 +330,23 @@ export default async function DataSheetsPage({
   // Akun tampilan sederhana (Engineering dan departemen) hanya mengisi gudangnya sendiri: tanpa Master Barang (pemilik, 11 Des 2026).
   const allowMasterCatalog = !dataSheetsOnly;
 
+  const defaultTab = allowHk ? "hk" : (allowedStoreDefs[0]?.store ?? (allowDml ? "dml" : "hk"));
+  const resolvedInitialTab = (() => {
+    const requested = params.tab?.trim();
+    if (!requested) return defaultTab;
+    if (requested === "hk" && allowHk) return "hk";
+    if (requested === "dml" && allowDml) return "dml";
+    if (requested === "master" && allowMasterCatalog) return "master";
+    if (requested === "barang-masuk") return "barang-masuk";
+    if (requested === "out-cogs" && !dataSheetsOnly) return "out-cogs";
+    if (requested === "breakfast-banquet" && allowManualMenuCogs) return "breakfast-banquet";
+    if (requested === "check-cogs" && allowCheckCogs) return "check-cogs";
+    if (allowedStoreDefs.some((t) => t.store === requested)) return requested;
+    const groupedMatch = allowedStoreDefs.find((t) => t.group?.id === requested);
+    if (groupedMatch) return groupedMatch.store;
+    return defaultTab;
+  })();
+
   let data: {
     states: SyncState[];
     dmlSheets: Awaited<ReturnType<typeof getDmlSheets>>;
@@ -350,10 +367,22 @@ export default async function DataSheetsPage({
     }[];
   };
   try {
+    // Fase 1 (O(bulan), < 10 KB per gudang): baca daftar bulan dari sheet_hk_months terlebih dahulu
+    // agar Fase 2 memuat item, movement, transfer, dan webMeta khusus 1 bulan terpilih (O(1) per cache entry, aman 10+ tahun).
+    const [states, dmlSheetsAll, dmlWebMetaAll, hkMonthsMeta, storeMonthsMetas] = await Promise.all([
+      getSyncStates(propertyId),
+      allowDml ? getDmlSheets(propertyId) : Promise.resolve([]),
+      allowDml ? getDmlWebMeta(propertyId) : Promise.resolve(EMPTY_DML_WEB_META),
+      allowHk ? getStoreWebMeta(propertyId, "hk", { monthsOnly: true }) : Promise.resolve(EMPTY_STORE_WEB_META),
+      Promise.all(
+        allowedStoreDefs.map(({ store }) => getStoreWebMeta(propertyId, store, { monthsOnly: true })),
+      ),
+    ]);
+
+    const hkKnownMonths = hkMonths([], Object.keys(hkMonthsMeta.monthModes));
+    const hkSelectedMonth = chooseHkMonth(hkKnownMonths, resolvedInitialTab === "hk" ? params.hk : undefined);
+
     const [
-      states,
-      dmlSheetsAll,
-      dmlWebMetaAll,
       hkItems,
       hkMovements,
       hkTransfers,
@@ -361,21 +390,25 @@ export default async function DataSheetsPage({
       hkAuditLogs,
       stores,
     ] = await Promise.all([
-      getSyncStates(propertyId),
-      allowDml ? getDmlSheets(propertyId) : Promise.resolve([]),
-      allowDml ? getDmlWebMeta(propertyId) : Promise.resolve(EMPTY_DML_WEB_META),
-      allowHk ? getHkItems(propertyId) : Promise.resolve([]),
-      allowHk ? getHkMovements(propertyId) : Promise.resolve([]),
-      allowHk ? getStoreTransfers(propertyId, "hk") : Promise.resolve(EMPTY_STORE_TRANSFERS),
-      allowHk ? getStoreWebMeta(propertyId, "hk") : Promise.resolve(EMPTY_STORE_WEB_META),
+      allowHk ? getHkItems(propertyId, "hk", hkSelectedMonth) : Promise.resolve([]),
+      allowHk ? getHkMovements(propertyId, "hk", hkSelectedMonth) : Promise.resolve([]),
+      allowHk ? getStoreTransfers(propertyId, "hk", hkSelectedMonth) : Promise.resolve(EMPTY_STORE_TRANSFERS),
+      allowHk
+        ? hkSelectedMonth
+          ? getStoreWebMeta(propertyId, "hk", hkSelectedMonth)
+          : Promise.resolve(hkMonthsMeta)
+        : Promise.resolve(EMPTY_STORE_WEB_META),
       allowHk ? getSheetAuditLogs(propertyId, "hk") : Promise.resolve(EMPTY_AUDIT_LOGS),
       Promise.all(
-        allowedStoreDefs.map(async ({ store }) => {
+        allowedStoreDefs.map(async ({ store }, idx) => {
+          const monthMeta = storeMonthsMetas[idx] ?? EMPTY_STORE_WEB_META;
+          const knownMonths = hkMonths([], Object.keys(monthMeta.monthModes));
+          const selectedMonth = chooseHkMonth(knownMonths, resolvedInitialTab === store ? params.hk : undefined);
           const [items, movements, transfers, webMeta, auditLogs] = await Promise.all([
-            getHkItems(propertyId, store),
-            getHkMovements(propertyId, store),
-            getStoreTransfers(propertyId, store),
-            getStoreWebMeta(propertyId, store),
+            getHkItems(propertyId, store, selectedMonth),
+            getHkMovements(propertyId, store, selectedMonth),
+            getStoreTransfers(propertyId, store, selectedMonth),
+            selectedMonth ? getStoreWebMeta(propertyId, store, selectedMonth) : Promise.resolve(monthMeta),
             getSheetAuditLogs(propertyId, store),
           ]);
           return { store, items, movements, transfers, webMeta, auditLogs };
@@ -421,23 +454,6 @@ export default async function DataSheetsPage({
       </div>
     );
   }
-
-  const defaultTab = allowHk ? "hk" : (allowedStoreDefs[0]?.store ?? (allowDml ? "dml" : "hk"));
-  const resolvedInitialTab = (() => {
-    const requested = params.tab?.trim();
-    if (!requested) return defaultTab;
-    if (requested === "hk" && allowHk) return "hk";
-    if (requested === "dml" && allowDml) return "dml";
-    if (requested === "master" && allowMasterCatalog) return "master";
-    if (requested === "barang-masuk") return "barang-masuk";
-    if (requested === "out-cogs" && !dataSheetsOnly) return "out-cogs";
-    if (requested === "breakfast-banquet" && allowManualMenuCogs) return "breakfast-banquet";
-    if (requested === "check-cogs" && allowCheckCogs) return "check-cogs";
-    if (allowedStoreDefs.some((t) => t.store === requested)) return requested;
-    const groupedMatch = allowedStoreDefs.find((t) => t.group?.id === requested);
-    if (groupedMatch) return groupedMatch.store;
-    return defaultTab;
-  })();
 
   const { states, dmlSheets, lines } = data;
   // Gabungkan bulan dari sheet_hk_items dan sheet_hk_months (monthModes) agar bulan web kosong tidak hilang.

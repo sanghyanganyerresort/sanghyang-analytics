@@ -13,7 +13,7 @@
  * argumen, env, atau log. Akun yang sudah ada dilewati dan kata sandinya TIDAK diubah. Akun baru dibuat persis seperti
  * tombol "Tambah user" di Pengaturan (`createUser` di src/lib/actions/users.ts): email `<username>@sanghyang-analytics.local`,
  * kata sandi, dan email langsung terkonfirmasi, tanpa metadata tambahan; profil staf aktif beserta properti dibuat trigger
- * `handle_new_auth_user`. Penjaga duplikatnya juga sama: username khusus (`demon` dengan alamat lamanya, alias `direksi`)
+ * `handle_new_auth_user`. Penjaga duplikatnya juga sama: username khusus (`demon` dengan alamat lamanya)
  * tidak pernah dibuat, dan akun dianggap sudah ada bila emailnya sama atau akun aplikasi kanonik lain memakai username
  * yang sama. Kata sandi awal TIDAK disimpan ke arsip sandi terenkripsi (`user_password_escrow`) sampai pemilik
  * memutuskannya.
@@ -27,7 +27,7 @@ import { fileURLToPath } from "node:url";
 import { parseEnv } from "node:util";
 import { createClient } from "@supabase/supabase-js";
 
-/** Sama dengan kunci `STAFF_ACCESS` tanpa alias login `direksi` (alias akun owner); diuji di create-staff-accounts.test.ts. */
+/** Sama dengan kunci `STAFF_ACCESS` (direksi kini akun kanonik tunggal); diuji di create-staff-accounts.test.ts. */
 export const STAFF_USERNAMES = Object.freeze([
   "farras",
   "demon",
@@ -57,26 +57,26 @@ export const STAFF_USERNAMES = Object.freeze([
   "friska",
   "fela",
   "gm",
-  "owner",
+  "direksi",
 ]);
 
 const APP_DOMAIN = "sanghyang-analytics.local";
-// Akun lama dengan alamat asli dan alias login; sama dengan EMAIL_BY_USERNAME dan LOGIN_ALIAS_TO_EMAIL di
-// src/lib/auth/username.ts (diuji di create-staff-accounts.test.ts).
+// Akun lama dengan alamat asli & daftar username pensiun; sama dengan
+// EMAIL_BY_USERNAME & RETIRED_USERNAMES di src/lib/auth/username.ts (diuji di create-staff-accounts.test.ts).
 const EMAIL_BY_USERNAME = Object.freeze({ demon: "demon@gmail.com" });
-const LOGIN_ALIAS_TO_EMAIL = Object.freeze({ direksi: "owner@sanghyang-analytics.local" });
+const RETIRED_USERNAMES = new Set(["owner", "kukuh"]);
 const MIN_PASSWORD_LENGTH = 6;
 const MAX_PASSWORD_LENGTH = 72;
 
 export function emailForUsername(username) {
   const key = String(username).trim().toLowerCase();
-  return EMAIL_BY_USERNAME[key] ?? LOGIN_ALIAS_TO_EMAIL[key] ?? `${key}@${APP_DOMAIN}`;
+  return EMAIL_BY_USERNAME[key] ?? `${key}@${APP_DOMAIN}`;
 }
 
-/** Username dengan alamat khusus atau alias login; `createUser` menolaknya, skrip ini tidak pernah membuatnya. */
+/** Username dengan alamat khusus atau username pensiun; `createUser` menolaknya, skrip ini tidak pernah membuatnya. */
 export function isReservedUsername(username) {
   const key = String(username).trim().toLowerCase();
-  return Object.hasOwn(EMAIL_BY_USERNAME, key) || Object.hasOwn(LOGIN_ALIAS_TO_EMAIL, key);
+  return Object.hasOwn(EMAIL_BY_USERNAME, key) || RETIRED_USERNAMES.has(key);
 }
 
 /** Username akun aplikasi kanonik untuk sebuah email, atau null bila bukan akun aplikasi (sama dengan isAppAccount). */
@@ -91,7 +91,7 @@ function canonicalAppUsername(email) {
 /**
  * Memisahkan akun yang perlu dibuat dari yang sudah ada, dengan penjaga duplikat yang sama dengan `createUser`:
  * sudah ada bila emailnya sama (huruf kecil) atau akun aplikasi kanonik lain memakai username yang sama.
- * Username khusus (`demon`, `direksi`) masuk `reserved` dan tidak pernah dibuat.
+ * Username khusus (`demon`) masuk `reserved` dan tidak pernah dibuat.
  */
 export function planAccounts(usernames, existingEmails) {
   const existingList = [...existingEmails].map((e) => String(e).trim().toLowerCase());

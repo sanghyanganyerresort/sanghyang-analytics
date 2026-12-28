@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
@@ -5,7 +7,9 @@ import {
   buildCalendarGrid,
   clampIsoDate,
   computePopoverPosition,
+  computeYearOptions,
   DateInputID,
+  initialViewYearMonth,
   isAnchorVisibleInViewport,
   isoToDisplayDateID,
   parseDisplayDateID,
@@ -117,5 +121,35 @@ describe("DateInputID (DD/MM/YYYY)", () => {
     expect(isAnchorVisibleInViewport({ top: 920, bottom: 964, left: 300, right: 460 }, vp)).toBe(false);
     expect(isAnchorVisibleInViewport({ top: 100, bottom: 144, left: -200, right: -10 }, vp)).toBe(false);
     expect(isAnchorVisibleInViewport({ top: 100, bottom: 144, left: 1500, right: 1660 }, vp)).toBe(false);
+  });
+
+  it("initialViewYearMonth dan computeYearOptions bersifat dinamis lintas 2027, 2030, dan 2037 tanpa batas keras 2026/2036", () => {
+    expect(initialViewYearMonth("", undefined, undefined, "2027-01-01")).toEqual({ year: 2027, month: 1 });
+    expect(initialViewYearMonth("", undefined, undefined, "2027-04-01")).toEqual({ year: 2027, month: 4 });
+    expect(initialViewYearMonth("", undefined, undefined, "2030-01-01")).toEqual({ year: 2030, month: 1 });
+    expect(initialViewYearMonth("", undefined, undefined, "2037-01-01")).toEqual({ year: 2037, month: 1 });
+    expect(initialViewYearMonth("not-valid", undefined, undefined, "2037-01-01")).toEqual({ year: 2037, month: 1 });
+
+    // Opsi tahun selalu menjangkau minimal currentYear + 10 tanpa berhenti di 2036
+    const opts2027 = computeYearOptions(2027, "2027-01-01");
+    expect(opts2027[0]).toBe(2024);
+    expect(opts2027.at(-1)).toBe(2037);
+
+    const opts2030 = computeYearOptions(2030, "2030-01-01");
+    expect(opts2030[0]).toBe(2024);
+    expect(opts2030.at(-1)).toBe(2040);
+
+    const opts2037 = computeYearOptions(2037, "2037-01-01");
+    expect(opts2037[0]).toBe(2024);
+    expect(opts2037.at(-1)).toBe(2047);
+
+    // Menghormati min/max eksplisit sambil menjaga viewYear tetap ada
+    const optsBounded = computeYearOptions(2032, "2030-01-01", "2028-01-01", "2035-12-31");
+    expect(optsBounded[0]).toBe(2028);
+    expect(optsBounded.at(-1)).toBe(2035);
+
+    const src = readFileSync(path.resolve(process.cwd(), "src/components/ui/date-input-id.tsx"), "utf8");
+    expect(src).not.toContain("{ year: 2026, month: 12 }");
+    expect(src).not.toContain("2036");
   });
 });

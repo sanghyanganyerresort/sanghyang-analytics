@@ -354,9 +354,9 @@ describe("vhp-inventory server actions (Master Barang, Audit POS/COGS, & Rekonsi
     });
     expect(gmRes.ok).toBe(true);
 
-    // Direksi (owner / direksi) dan Marketing (fadil) tidak punya akses Daily Inventory dan WAJIB ditolak di semua aksi baca Daily Inventory / Master / Audit POS
+    // Direksi (direksi) dan Marketing (fadil) tidak punya akses Daily Inventory dan WAJIB ditolak di semua aksi baca Daily Inventory / Master / Audit POS
     mocks.getReceivingHistorySummary.mockClear();
-    for (const username of ["owner", "direksi", "fadil"]) {
+    for (const username of ["direksi", "fadil"]) {
       mocks.currentUser.mockResolvedValue({
         id: `u-${username}`,
         role: username === "fadil" ? "staff" : "viewer",
@@ -494,7 +494,6 @@ describe("vhp-inventory server actions (Master Barang, Audit POS/COGS, & Rekonsi
   it("recalculateVhpPosAuditAction menegakkan RBAC (hanya awi/trian/demon/farras) dan validasi rentang tanggal (maks 31 hari & bukan masa depan)", async () => {
     for (const denied of [
       { username: "gm", role: "viewer", pattern: /read-only/i },
-      { username: "owner", role: "viewer", pattern: /read-only/i },
       { username: "direksi", role: "viewer", pattern: /read-only/i },
       { username: "devita", role: "staff", pattern: /izin/i },
       { username: "farhan", role: "staff", pattern: /izin/i },
