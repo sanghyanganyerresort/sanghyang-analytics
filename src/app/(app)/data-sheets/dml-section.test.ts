@@ -1,3 +1,4 @@
+import ExcelJS from "exceljs";
 import { isValidElement, type ReactElement, type ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -5,6 +6,7 @@ const stateRuntime = vi.hoisted(() => ({
   slots: [] as unknown[],
   cursor: 0,
   pushedUrls: [] as string[],
+  downloads: [] as Array<{ bytes: Uint8Array; filename: string }>,
 }));
 
 vi.mock("react", async () => {
@@ -42,7 +44,19 @@ vi.mock("next/navigation", () => ({
   }),
 }));
 
+vi.mock("@/lib/export/client-xlsx", async () => {
+  const actual = await vi.importActual<typeof import("@/lib/export/client-xlsx")>("@/lib/export/client-xlsx");
+  return {
+    ...actual,
+    downloadClientXlsx: (bytes: Uint8Array, filename: string) => {
+      stateRuntime.downloads.push({ bytes, filename: actual.sanitizeXlsxFilename(filename) });
+    },
+  };
+});
+
+import { DataTable } from "@/components/ui/data-table";
 import { DmlSection } from "./dml-section";
+import { DmlSupplierFilterButton } from "./dml-supplier-filter";
 import type { DmlVhpWindowData } from "@/lib/sheets/dml-vhp-compare";
 import type { DmlLineRow, DmlSheetSummary } from "@/lib/sheets/queries";
 
@@ -236,6 +250,7 @@ describe("DmlSection (Google Sheet mulai 13/12/2026 + Pencocokan VHP H+1 s.d. H+
     stateRuntime.slots = [];
     stateRuntime.cursor = 0;
     stateRuntime.pushedUrls = [];
+    stateRuntime.downloads = [];
   });
 
   function renderSection(overrides: Partial<Parameters<typeof DmlSection>[0]> = {}) {
@@ -504,5 +519,226 @@ describe("DmlSection (Google Sheet mulai 13/12/2026 + Pencocokan VHP H+1 s.d. H+
     const newSheetText = textOf(treeNewSheet);
     expect(newSheetText).toContain("DML · 20/12/2026");
     expect(newSheetText).not.toContain("Masuk Susulan (0)");
+  });
+
+  it("menyaring berdasarkan Supplier VHP, mengikuti pengurutan kolom/supplier, dan mengekspor .xlsx sederhana sesuai tampilan frontend (termasuk akun readOnly seperti GM)", async () => {
+    // Uji paritas akun baca-saja (GM: readOnly=true, canEdit=false): tombol filter Supplier VHP & Ekspor Excel tetap aktif penuh
+    const tree1 = renderSection({ readOnly: true, canEdit: false });
+    expect(textOf(tree1)).toContain("Ekspor Excel (.xlsx)");
+    expect(textOf(tree1)).toContain("Semua Supplier VHP");
+
+    // 1. Terapkan filter Supplier VHP = DARUS PUTRA lewat komponen DmlSupplierFilterButton (pill)
+    const supplierBtn = findElement(
+      tree1,
+      (el) => el.type === DmlSupplierFilterButton && el.props.variant === "pill",
+    );
+    expect(supplierBtn).not.toBeNull();
+    (supplierBtn?.props.onChangeRule as (r: unknown) => void)({
+      mode: "values",
+      selectedSuppliers: ["DARUS PUTRA"],
+    });
+
+    const treeFiltered = renderSection({ readOnly: true, canEdit: false });
+    const filteredText = textOf(treeFiltered);
+    expect(filteredText).toContain("Supplier VHP: DARUS PUTRA");
+    expect(filteredText).toContain("Bawang Putih");
+    expect(filteredText).toContain("Bawang Bombay");
+    expect(filteredText).not.toContain("Ikan Gurame Hidup");
+    expect(filteredText).not.toContain("Minyak Goreng 18L");
+    // Status pill ikut jujur (hanya 2 item milik DARUS PUTRA: 1 sesuai, 1 sebagian)
+    expect(filteredText).toContain("Semua (2)");
+    expect(filteredText).toContain("Sesuai (1)");
+    expect(filteredText).toContain("Sebagian (1)");
+
+    // 2. Ubah pengurutan lewat DataTable controlled onSortChange: Nama Barang ASC ("Bawang Bombay" lalu "Bawang Putih")
+    const dt = findElement(treeFiltered, (el) => el.type === DataTable);
+    expect(dt).not.toBeNull();
+    (dt?.props.onSortChange as (next: unknown) => void)({ key: "item", dir: "asc" });
+
+    const treeSorted = renderSection({ readOnly: true, canEdit: false });
+    const exportBtn = findElement(
+      treeSorted,
+      (el) => el.type === "button" && textOf(el).includes("Ekspor Excel (.xlsx)"),
+    );
+    expect(exportBtn).not.toBeNull();
+    expect(exportBtn?.props.disabled).toBe(false);
+    (exportBtn?.props.onClick as () => void)();
+
+    expect(stateRuntime.downloads).toHaveLength(1);
+    expect(stateRuntime.downloads[0]?.filename).toBe("DML_13-12-2026_Cocokkan_VHP.xlsx");
+
+    // Verifikasi berkas .xlsx aktual lewat ExcelJS: 1 sheet, hanya 2 baris sesuai filter & urutan ASC
+    const wb1 = new ExcelJS.Workbook();
+    await wb1.xlsx.load(
+      Buffer.from(stateRuntime.downloads[0]!.bytes) as unknown as Parameters<typeof wb1.xlsx.load>[0],
+    );
+    expect(wb1.worksheets).toHaveLength(1);
+    const ws1 = wb1.worksheets[0];
+    expect(ws1.rowCount).toBe(3); // 1 header + 2 baris DARUS PUTRA
+    expect(ws1.getCell("B2").value).toBe("Bawang Bombay");
+    expect(ws1.getCell("L2").value).toBe("DARUS PUTRA");
+    expect(ws1.getCell("B3").value).toBe("Bawang Putih");
+    expect(ws1.getCell("L3").value).toBe("DARUS PUTRA");
+
+    // 3. Balik urutan Nama Barang DESC ("Bawang Putih" lalu "Bawang Bombay") dan ekspor lagi -> urutan ikut terbalik
+    const dt2 = findElement(treeSorted, (el) => el.type === DataTable);
+    (dt2?.props.onSortChange as (next: unknown) => void)({ key: "item", dir: "desc" });
+    const treeDesc = renderSection({ readOnly: true, canEdit: false });
+    const exportBtn2 = findElement(
+      treeDesc,
+      (el) => el.type === "button" && textOf(el).includes("Ekspor Excel (.xlsx)"),
+    );
+    (exportBtn2?.props.onClick as () => void)();
+    expect(stateRuntime.downloads).toHaveLength(2);
+
+    const wb2 = new ExcelJS.Workbook();
+    await wb2.xlsx.load(
+      Buffer.from(stateRuntime.downloads[1]!.bytes) as unknown as Parameters<typeof wb2.xlsx.load>[0],
+    );
+    expect(wb2.worksheets[0].getCell("B2").value).toBe("Bawang Putih");
+    expect(wb2.worksheets[0].getCell("B3").value).toBe("Bawang Bombay");
+
+    // 4. Pindah ke tab Di Luar DML -> ekspor .xlsx menghasilkan tabel Di Luar DML (Pertamax / CASH ANYER)
+    const outsideTab = findElement(
+      treeDesc,
+      (el) => el.type === "button" && textOf(el).includes("Di Luar DML (1)"),
+    );
+    (outsideTab?.props.onClick as () => void)();
+    const treeOutside = renderSection({ readOnly: true, canEdit: false });
+    const exportOutsideBtn = findElement(
+      treeOutside,
+      (el) => el.type === "button" && textOf(el).includes("Ekspor Excel (.xlsx)"),
+    );
+    (exportOutsideBtn?.props.onClick as () => void)();
+    expect(stateRuntime.downloads).toHaveLength(3);
+    expect(stateRuntime.downloads[2]?.filename).toBe("DML_13-12-2026_Di_Luar_DML.xlsx");
+
+    const wb3 = new ExcelJS.Workbook();
+    await wb3.xlsx.load(
+      Buffer.from(stateRuntime.downloads[2]!.bytes) as unknown as Parameters<typeof wb3.xlsx.load>[0],
+    );
+    expect(wb3.worksheets).toHaveLength(1);
+    expect(wb3.worksheets[0].rowCount).toBe(2);
+    expect(wb3.worksheets[0].getCell("A2").value).toBe("4460045");
+    expect(wb3.worksheets[0].getCell("D2").value).toBe("CASH ANYER");
+  });
+
+  it("mengekspor seluruh baris lintas halaman (> 10 baris) sesuai urutan Supplier A–Z, mengekspor tab Ringkasan per Outlet (tertutup & terbuka), dan menonaktifkan ekspor saat 0 baris", async () => {
+    const manyLines: DmlLineRow[] = Array.from({ length: 12 }, (_, idx) => ({
+      id: `m-${idx + 1}`,
+      row_no: idx + 1,
+      outlet: idx < 6 ? "MAIN KITCHEN" : "MAIN STORE",
+      item_code: String(1100001 + idx),
+      item_name: `Barang ${String(idx + 1).padStart(2, "0")}`,
+      unit: "Kg",
+      price: 10000,
+      soh: 0,
+      qty_req: 2,
+      total: 20000,
+      purchase_channel: "VHP",
+      note: null,
+    }));
+    const manyVhp: DmlVhpWindowData = {
+      ...VHP_DEC14_18,
+      rows: manyLines.map((l, idx) => ({
+        receive_date: "2026-12-15",
+        art_no: l.item_code!,
+        description: l.item_name,
+        unit: "Kg",
+        qty: 2,
+        amount: 20000,
+        supplier_name: idx % 2 === 0 ? "ZEBRA SUPPLIER" : "ALPHA SUPPLIER",
+        doc_no: `D-${idx}`,
+        source: "vhp_closed",
+      })),
+    };
+
+    const tree1 = renderSection({ lines: manyLines, vhpPurchases: manyVhp });
+    const pillBtn = findElement(
+      tree1,
+      (el) => el.type === DmlSupplierFilterButton && el.props.variant === "pill",
+    );
+    // Urutkan berdasarkan Supplier A–Z
+    (pillBtn?.props.onChangeSupplierSort as (dir: "asc" | "desc" | null) => void)("asc");
+
+    const treeSorted = renderSection({ lines: manyLines, vhpPurchases: manyVhp });
+    expect(textOf(treeSorted)).toContain("Urut Supplier: A–Z");
+
+    const exportBtn = findElement(
+      treeSorted,
+      (el) => el.type === "button" && textOf(el).includes("Ekspor Excel (.xlsx)"),
+    );
+    (exportBtn?.props.onClick as () => void)();
+    expect(stateRuntime.downloads).toHaveLength(1);
+
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load(
+      Buffer.from(stateRuntime.downloads[0]!.bytes) as unknown as Parameters<typeof wb.xlsx.load>[0],
+    );
+    // Seluruh 12 baris lintas halaman ikut diekspor (bukan cuma 10 baris halaman 1), urutan ALPHA dulu lalu ZEBRA
+    expect(wb.worksheets[0].rowCount).toBe(13);
+    expect(wb.worksheets[0].getCell("L2").value).toBe("ALPHA SUPPLIER");
+    expect(wb.worksheets[0].getCell("L7").value).toBe("ALPHA SUPPLIER");
+    expect(wb.worksheets[0].getCell("L8").value).toBe("ZEBRA SUPPLIER");
+    expect(wb.worksheets[0].getCell("L13").value).toBe("ZEBRA SUPPLIER");
+
+    // Pencarian yang menghasilkan 0 baris menonaktifkan tombol Ekspor Excel (.xlsx)
+    const searchInput = findElement(
+      treeSorted,
+      (el) => el.type === "input" && el.props["aria-label"] === "Cari barang DML",
+    );
+    (searchInput?.props.onChange as (e: { target: { value: string } }) => void)({
+      target: { value: "TIDAK_ADA_BARANG_INI_XYZ" },
+    });
+    const treeEmpty = renderSection({ lines: manyLines, vhpPurchases: manyVhp });
+    const exportDisabledBtn = findElement(
+      treeEmpty,
+      (el) => el.type === "button" && textOf(el).includes("Ekspor Excel (.xlsx)"),
+    );
+    expect(exportDisabledBtn?.props.disabled).toBe(true);
+
+    // Pindah ke tab Ringkasan per Outlet -> ekspor saat tertutup, lalu buka MAIN KITCHEN + filter ALPHA SUPPLIER -> ekspor rincian outlet
+    const outletsTab = findElement(
+      treeEmpty,
+      (el) => el.type === "button" && textOf(el).includes("Ringkasan per Outlet"),
+    );
+    (outletsTab?.props.onClick as () => void)();
+    const treeOutlets = renderSection({ lines: manyLines, vhpPurchases: manyVhp });
+    const exportOutletsBtn = findElement(
+      treeOutlets,
+      (el) => el.type === "button" && textOf(el).includes("Ekspor Excel (.xlsx)"),
+    );
+    (exportOutletsBtn?.props.onClick as () => void)();
+    expect(stateRuntime.downloads[1]?.filename).toBe("DML_13-12-2026_Per_Outlet.xlsx");
+
+    const kitchenBtn = findElement(
+      treeOutlets,
+      (el) => el.type === "button" && textOf(el).includes("MAIN KITCHEN") && textOf(el).includes("Lihat barang"),
+    );
+    (kitchenBtn?.props.onClick as () => void)();
+    const treeKitchen = renderSection({ lines: manyLines, vhpPurchases: manyVhp });
+    const outletSupBtn = findElement(
+      treeKitchen,
+      (el) => el.type === DmlSupplierFilterButton && el.props.variant === "pill",
+    );
+    (outletSupBtn?.props.onChangeRule as (r: unknown) => void)({
+      mode: "values",
+      selectedSuppliers: ["ALPHA SUPPLIER"],
+    });
+    const treeKitchenFiltered = renderSection({ lines: manyLines, vhpPurchases: manyVhp });
+    // Angka tombol status outlet ikut menyesuaikan filter supplier (3 dari 6 barang MAIN KITCHEN milik ALPHA SUPPLIER)
+    expect(textOf(treeKitchenFiltered)).toContain("Semua (3)");
+    const exportDetailBtn = findElement(
+      treeKitchenFiltered,
+      (el) => el.type === "button" && textOf(el).includes("Ekspor Excel (.xlsx)"),
+    );
+    (exportDetailBtn?.props.onClick as () => void)();
+    expect(stateRuntime.downloads[2]?.filename).toBe("DML_13-12-2026_Outlet_MAIN_KITCHEN.xlsx");
+
+    const wbDetail = new ExcelJS.Workbook();
+    await wbDetail.xlsx.load(
+      Buffer.from(stateRuntime.downloads[2]!.bytes) as unknown as Parameters<typeof wbDetail.xlsx.load>[0],
+    );
+    expect(wbDetail.worksheets[0].rowCount).toBe(4); // 1 header + 3 baris ALPHA SUPPLIER
   });
 });

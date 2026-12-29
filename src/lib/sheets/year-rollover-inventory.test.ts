@@ -26,6 +26,13 @@ vi.mock("react", async () => {
       return [reactState.slots[idx] as T, setState] as const;
     },
     useMemo: <T,>(factory: () => T) => factory(),
+    useRef: <T,>(initial: T) => {
+      const idx = reactState.cursor++;
+      if (!(idx in reactState.slots)) {
+        reactState.slots[idx] = { current: initial };
+      }
+      return reactState.slots[idx] as { current: T };
+    },
     useEffect: (fn: () => void | (() => void)) => {
       reactState.effects.push(fn);
     },

@@ -11,13 +11,37 @@ import {
   ChevronRight,
   Clock,
   Copy,
+  Download,
   FileSpreadsheet,
   Search,
+  X,
 } from "lucide-react";
-import { DataTable, type Column } from "@/components/ui/data-table";
+import { DataTable, type Column, type DataTableSort } from "@/components/ui/data-table";
+import { buildClientXlsxBytes, downloadClientXlsx } from "@/lib/export/client-xlsx";
 import { formatRp } from "@/lib/format-currency";
 import { formatDateID, formatDateTimeID, rangeText, todayISO } from "@/lib/format-date";
 import type { SheetAuditLogsResult } from "@/lib/sheets/audit-log";
+import {
+  buildDmlOutletDetailSheet,
+  buildDmlOutletsSummarySheet,
+  buildDmlOutsideSheet,
+  buildDmlReconcileSheet,
+  collectDmlSupplierOptions,
+  describeDmlSupplierFilter,
+  dmlItemStatusRank,
+  formatDmlStatusLabel,
+  getDmlOutsideSortValue,
+  getDmlReconcileSortValue,
+  getOutsideItemVhpSuppliers,
+  getReconcileItemVhpSuppliers,
+  isDmlSupplierFilterActive,
+  matchesDmlSupplierFilter,
+  sortDmlOutsideItems,
+  sortDmlReconcileItems,
+  type DmlOutsideSort,
+  type DmlReconcileSort,
+  type DmlSupplierFilterRule,
+} from "@/lib/sheets/dml-table-export";
 import {
   computeDmlVhpWindow,
   DML_GOOGLE_SHEET_MIN_DATE,
@@ -31,6 +55,7 @@ import {
   type DmlVhpWindowData,
 } from "@/lib/sheets/dml-vhp-compare";
 import type { DmlLineRow, DmlSheetSummary } from "@/lib/sheets/queries";
+import { DmlSupplierFilterButton } from "./dml-supplier-filter";
 
 type ActiveDmlView = "reconcile" | "outside" | "outlets";
 type StatusFilter = "all" | DmlVhpMatchStatus | "late_tracked";
@@ -68,19 +93,6 @@ function fmtQty(n: number | null | undefined): string {
   return n.toLocaleString("id-ID", { maximumFractionDigits: 3 });
 }
 
-function itemStatusRank(status: DmlVhpMatchStatus, lateTracked: DmlLateTrackedPurchase | null): number {
-  switch (status) {
-    case "matched_less":
-      return 1;
-    case "matched_more":
-      return 2;
-    case "matched_exact":
-      return 3;
-    case "unpurchased":
-      return lateTracked ? 4 : 5;
-  }
-}
-
 function statusBadgeClass(status: DmlVhpMatchStatus, lateTracked?: DmlLateTrackedPurchase | null): string {
   if (status === "unpurchased" && lateTracked) {
     return "bg-indigo-100 text-indigo-900";
@@ -95,24 +107,6 @@ function statusBadgeClass(status: DmlVhpMatchStatus, lateTracked?: DmlLateTracke
     case "unpurchased":
       return "bg-slate-100 text-slate-700";
   }
-}
-
-function statusBadgeText(
-  status: DmlVhpMatchStatus,
-  lateTracked?: DmlLateTrackedPurchase | null,
-  listDate?: string | null,
-): string {
-  if (status === "unpurchased" && lateTracked) {
-    const formatted = formatDateID(lateTracked.firstDate);
-    const crossYear =
-      Boolean(listDate) &&
-      lateTracked.firstDate.slice(0, 4) !== String(listDate).slice(0, 4);
-    const dateLabel = crossYear
-      ? `${formatted.slice(0, 6)}${formatted.slice(8, 10)}`
-      : formatted.slice(0, 5);
-    return `Masuk Susulan · ${dateLabel}`;
-  }
-  return dmlMatchStatusLabel(status);
 }
 
 /**
@@ -153,6 +147,43 @@ export function DmlSection({
   const [outletFilterSelection, setOutletFilterSelection] = useState<{ sheet: string; outlet: string }>({
     sheet: "",
     outlet: "ALL",
+  });
+  const [supplierFilterSelection, setSupplierFilterSelection] = useState<{
+    sheet: string;
+    rule: DmlSupplierFilterRule | undefined;
+  }>({
+    sheet: "",
+    rule: undefined,
+  });
+  const [reconcileSortSelection, setReconcileSortSelection] = useState<{
+    sheet: string;
+    sort: DmlReconcileSort | null;
+  }>({
+    sheet: "",
+    sort: null,
+  });
+  const [outsideSupplierFilterSelection, setOutsideSupplierFilterSelection] = useState<{
+    sheet: string;
+    rule: DmlSupplierFilterRule | undefined;
+  }>({
+    sheet: "",
+    rule: undefined,
+  });
+  const [outsideSortSelection, setOutsideSortSelection] = useState<{
+    sheet: string;
+    sort: DmlOutsideSort | null;
+  }>({
+    sheet: "",
+    sort: null,
+  });
+  const [outletDetailSupplierFilterSelection, setOutletDetailSupplierFilterSelection] = useState<{
+    sheet: string;
+    outlet: string;
+    rule: DmlSupplierFilterRule | undefined;
+  }>({
+    sheet: "",
+    outlet: "",
+    rule: undefined,
   });
   const [expandedOutletSelection, setExpandedOutletSelection] = useState<{ sheet: string; outlet: string | null }>({
     sheet: "",
@@ -214,6 +245,26 @@ export function DmlSection({
       : "ALL";
   const setOutletFilter = (outlet: string) => setOutletFilterSelection({ sheet: currentSheetKey, outlet });
 
+  const activeSupplierFilter: DmlSupplierFilterRule | undefined =
+    supplierFilterSelection.sheet === currentSheetKey ? supplierFilterSelection.rule : undefined;
+  const setSupplierFilter = (rule: DmlSupplierFilterRule | undefined) =>
+    setSupplierFilterSelection({ sheet: currentSheetKey, rule });
+
+  const activeReconcileSort: DmlReconcileSort | null =
+    reconcileSortSelection.sheet === currentSheetKey ? reconcileSortSelection.sort : null;
+  const setReconcileSort = (sort: DmlReconcileSort | null) =>
+    setReconcileSortSelection({ sheet: currentSheetKey, sort });
+
+  const activeOutsideSupplierFilter: DmlSupplierFilterRule | undefined =
+    outsideSupplierFilterSelection.sheet === currentSheetKey ? outsideSupplierFilterSelection.rule : undefined;
+  const setOutsideSupplierFilter = (rule: DmlSupplierFilterRule | undefined) =>
+    setOutsideSupplierFilterSelection({ sheet: currentSheetKey, rule });
+
+  const activeOutsideSort: DmlOutsideSort | null =
+    outsideSortSelection.sheet === currentSheetKey ? outsideSortSelection.sort : null;
+  const setOutsideSort = (sort: DmlOutsideSort | null) =>
+    setOutsideSortSelection({ sheet: currentSheetKey, sort });
+
   const compareSheet = useMemo(
     () => sheets.find((s) => s.sheet_name === compareName && s.sheet_name !== selected?.sheet_name) ?? null,
     [sheets, compareName, selected],
@@ -262,38 +313,55 @@ export function DmlSection({
     [outletAndSearchItems, onlineOnly],
   );
 
+  const reconcileSupplierOptions = useMemo(
+    () => collectDmlSupplierOptions(channelScopedItems.map(getReconcileItemVhpSuppliers)),
+    [channelScopedItems],
+  );
+
+  const supplierScopedItems = useMemo(() => {
+    if (!isDmlSupplierFilterActive(activeSupplierFilter)) return channelScopedItems;
+    return channelScopedItems.filter((item) =>
+      matchesDmlSupplierFilter(getReconcileItemVhpSuppliers(item), activeSupplierFilter),
+    );
+  }, [channelScopedItems, activeSupplierFilter]);
+
   const statusCounts = useMemo(() => {
     const counts = {
-      all: channelScopedItems.length,
+      all: supplierScopedItems.length,
       matched_exact: 0,
       matched_less: 0,
       matched_more: 0,
       unpurchased: 0,
       late_tracked: 0,
     };
-    for (const item of channelScopedItems) {
+    for (const item of supplierScopedItems) {
       counts[item.status] += 1;
       if (item.status === "unpurchased" && item.lateTracked) {
         counts.late_tracked += 1;
       }
     }
     return counts;
-  }, [channelScopedItems]);
+  }, [supplierScopedItems]);
 
   const filteredReconcileItems = useMemo(() => {
     const scoped =
       statusFilter === "all"
-        ? channelScopedItems
+        ? supplierScopedItems
         : statusFilter === "late_tracked"
-          ? channelScopedItems.filter((item) => item.status === "unpurchased" && item.lateTracked !== null)
-          : channelScopedItems.filter((item) => item.status === statusFilter);
+          ? supplierScopedItems.filter((item) => item.status === "unpurchased" && item.lateTracked !== null)
+          : supplierScopedItems.filter((item) => item.status === statusFilter);
     return [...scoped].sort(
       (a, b) =>
-        itemStatusRank(a.status, a.lateTracked) - itemStatusRank(b.status, b.lateTracked) ||
+        dmlItemStatusRank(a.status, a.lateTracked) - dmlItemStatusRank(b.status, b.lateTracked) ||
         b.dmlTotal - a.dmlTotal ||
         a.itemName.localeCompare(b.itemName, "id"),
     );
-  }, [channelScopedItems, statusFilter]);
+  }, [supplierScopedItems, statusFilter]);
+
+  const sortedReconcileItems = useMemo(
+    () => sortDmlReconcileItems(filteredReconcileItems, activeReconcileSort),
+    [filteredReconcileItems, activeReconcileSort],
+  );
 
   const outsideQueryTerms = useMemo(
     () =>
@@ -305,7 +373,7 @@ export function DmlSection({
     [outsideSearch],
   );
 
-  const filteredOutsideItems = useMemo(() => {
+  const outsideSearchItems = useMemo(() => {
     if (!reconciliation) return [];
     if (outsideQueryTerms.length === 0) return reconciliation.outsideDml;
     return reconciliation.outsideDml.filter((item) => {
@@ -313,6 +381,23 @@ export function DmlSection({
       return outsideQueryTerms.every((t) => hay.includes(t));
     });
   }, [reconciliation, outsideQueryTerms]);
+
+  const outsideSupplierOptions = useMemo(
+    () => collectDmlSupplierOptions(outsideSearchItems.map(getOutsideItemVhpSuppliers)),
+    [outsideSearchItems],
+  );
+
+  const filteredOutsideItems = useMemo(() => {
+    if (!isDmlSupplierFilterActive(activeOutsideSupplierFilter)) return outsideSearchItems;
+    return outsideSearchItems.filter((item) =>
+      matchesDmlSupplierFilter(getOutsideItemVhpSuppliers(item), activeOutsideSupplierFilter),
+    );
+  }, [outsideSearchItems, activeOutsideSupplierFilter]);
+
+  const sortedOutsideItems = useMemo(
+    () => sortDmlOutsideItems(filteredOutsideItems, activeOutsideSort),
+    [filteredOutsideItems, activeOutsideSort],
+  );
 
   // Hari ke-5 (T+5, mis. tgl 18) belum tutup hari VHP, sehingga periode baru selesai setelah melewati T+5.
   const isWindowInProgress = Boolean(vhpWindow && effectiveToday <= vhpWindow.dateTo);
@@ -326,11 +411,21 @@ export function DmlSection({
 
   const toggleOutletExpand = (outlet: string) => {
     setOutletDetailFilter("all");
+    setOutletDetailSupplierFilterSelection({ sheet: currentSheetKey, outlet, rule: undefined });
     setExpandedOutletSelection((prev) => ({
       sheet: currentSheetKey,
       outlet: prev.sheet === currentSheetKey && prev.outlet === outlet ? null : outlet,
     }));
   };
+
+  const activeOutletDetailSupplierFilter: DmlSupplierFilterRule | undefined =
+    expandedOutlet &&
+    outletDetailSupplierFilterSelection.sheet === currentSheetKey &&
+    outletDetailSupplierFilterSelection.outlet === expandedOutlet
+      ? outletDetailSupplierFilterSelection.rule
+      : undefined;
+  const setOutletDetailSupplierFilter = (outlet: string, rule: DmlSupplierFilterRule | undefined) =>
+    setOutletDetailSupplierFilterSelection({ sheet: currentSheetKey, outlet, rule });
 
   const itemsByOutlet = useMemo(() => {
     const map = new Map<string, OutletDetailItemRow[]>();
@@ -366,7 +461,7 @@ export function DmlSection({
     for (const [outlet, list] of map.entries()) {
       list.sort(
         (a, b) =>
-          itemStatusRank(a.status, a.lateTracked) - itemStatusRank(b.status, b.lateTracked) ||
+          dmlItemStatusRank(a.status, a.lateTracked) - dmlItemStatusRank(b.status, b.lateTracked) ||
           (b.outletTotal ?? 0) - (a.outletTotal ?? 0) ||
           a.itemName.localeCompare(b.itemName, "id"),
       );
@@ -380,7 +475,7 @@ export function DmlSection({
       {
         key: "item",
         header: "Barang & Outlet",
-        sort: (r) => r.itemName,
+        sort: (r) => getDmlReconcileSortValue(r, "item"),
         render: (r) => {
           const isShared = r.outlets.length > 1;
           return (
@@ -428,7 +523,7 @@ export function DmlSection({
         key: "dmlQty",
         header: "Diminta DML",
         align: "right",
-        sort: (r) => r.dmlTotal,
+        sort: (r) => getDmlReconcileSortValue(r, "dmlQty"),
         render: (r) => (
           <div className="whitespace-nowrap">
             <div className="font-bold tabular-nums text-slate-900">
@@ -444,7 +539,7 @@ export function DmlSection({
         key: "vhpQty",
         header: "Dibeli VHP",
         align: "right",
-        sort: (r) => r.vhpQty,
+        sort: (r) => getDmlReconcileSortValue(r, "vhpQty"),
         render: (r) =>
           r.vhpQty > 0 ? (
             <div className="whitespace-nowrap">
@@ -472,7 +567,7 @@ export function DmlSection({
         key: "diff",
         header: "Selisih",
         align: "right",
-        sort: (r) => r.qtyDiff ?? -999_999,
+        sort: (r) => getDmlReconcileSortValue(r, "diff"),
         render: (r) => {
           if (r.status === "unpurchased") {
             return <span className="tabular-nums text-slate-400">-</span>;
@@ -493,7 +588,20 @@ export function DmlSection({
       {
         key: "vhpInfo",
         header: "Tanggal & Supplier VHP",
-        sort: (r) => r.vhpDates[0] ?? r.lateTracked?.firstDate ?? "",
+        headerAction: (
+          <DmlSupplierFilterButton
+            label="Supplier VHP"
+            variant="icon"
+            rule={activeSupplierFilter}
+            options={reconcileSupplierOptions}
+            supplierSortDir={activeReconcileSort?.key === "vhpSupplier" ? activeReconcileSort.dir : null}
+            onChangeRule={setSupplierFilter}
+            onChangeSupplierSort={(dir) =>
+              setReconcileSort(dir ? { key: "vhpSupplier", dir } : null)
+            }
+          />
+        ),
+        sort: (r) => getDmlReconcileSortValue(r, "vhpInfo"),
         render: (r) =>
           r.vhpDates.length > 0 ? (
             <div className="min-w-[160px] space-y-0.5">
@@ -525,17 +633,18 @@ export function DmlSection({
       {
         key: "status",
         header: "Status",
-        sort: (r) => itemStatusRank(r.status, r.lateTracked),
+        sort: (r) => getDmlReconcileSortValue(r, "status"),
         render: (r) => (
           <span
             className={`inline-block whitespace-nowrap rounded-full px-2.5 py-1 text-xs font-bold ${statusBadgeClass(r.status, r.lateTracked)}`}
           >
-            {statusBadgeText(r.status, r.lateTracked, selected?.list_date)}
+            {formatDmlStatusLabel(r.status, r.lateTracked, selected?.list_date)}
           </span>
         ),
       },
     ],
-    [activeOutletFilter, selected?.list_date],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [activeOutletFilter, selected?.list_date, activeSupplierFilter, reconcileSupplierOptions, activeReconcileSort, currentSheetKey],
   );
 
   const outsideColumns = useMemo<Column<DmlOutsidePurchaseItem>[]>(
@@ -543,19 +652,19 @@ export function DmlSection({
       {
         key: "code",
         header: "Kode VHP",
-        sort: (r) => r.artNo,
+        sort: (r) => getDmlOutsideSortValue(r, "code"),
         render: (r) => <span className="font-mono text-sm font-bold text-slate-900">{r.artNo}</span>,
       },
       {
         key: "desc",
         header: "Nama Barang",
-        sort: (r) => r.description,
+        sort: (r) => getDmlOutsideSortValue(r, "desc"),
         render: (r) => <span className="font-semibold text-slate-900">{r.description}</span>,
       },
       {
         key: "dates",
         header: "Tanggal Beli",
-        sort: (r) => r.dates[0] ?? "",
+        sort: (r) => getDmlOutsideSortValue(r, "dates"),
         render: (r) => (
           <span className="whitespace-nowrap text-sm tabular-nums text-slate-700">
             {r.dates.map((d) => formatDateID(d)).join(", ")}
@@ -565,14 +674,27 @@ export function DmlSection({
       {
         key: "supplier",
         header: "Supplier VHP",
-        sort: (r) => r.suppliers.join(", "),
+        headerAction: (
+          <DmlSupplierFilterButton
+            label="Supplier VHP"
+            variant="icon"
+            rule={activeOutsideSupplierFilter}
+            options={outsideSupplierOptions}
+            supplierSortDir={activeOutsideSort?.key === "supplier" ? activeOutsideSort.dir : null}
+            onChangeRule={setOutsideSupplierFilter}
+            onChangeSupplierSort={(dir) =>
+              setOutsideSort(dir ? { key: "supplier", dir } : null)
+            }
+          />
+        ),
+        sort: (r) => getDmlOutsideSortValue(r, "supplier"),
         render: (r) => <span className="text-sm text-slate-700">{r.suppliers.join(", ") || "-"}</span>,
       },
       {
         key: "qty",
         header: "Jumlah Dibeli",
         align: "right",
-        sort: (r) => r.vhpQty,
+        sort: (r) => getDmlOutsideSortValue(r, "qty"),
         render: (r) => (
           <span className="whitespace-nowrap font-bold tabular-nums text-slate-900">
             {`${fmtQty(r.vhpQty)}${r.unit ? ` ${r.unit}` : ""}`}
@@ -583,18 +705,21 @@ export function DmlSection({
         key: "amount",
         header: "Nilai VHP",
         align: "right",
-        sort: (r) => r.vhpClosedAmount ?? -1,
+        sort: (r) => getDmlOutsideSortValue(r, "amount"),
         render: (r) =>
           r.vhpClosedAmount !== null ? (
             <span className="whitespace-nowrap font-bold tabular-nums text-amber-800">
-              {formatRp(Math.round(r.vhpClosedAmount))}
+              {r.vhpLiveRowsWithoutAmount > 0
+                ? `${formatRp(Math.round(r.vhpClosedAmount))} + berjalan`
+                : formatRp(Math.round(r.vhpClosedAmount))}
             </span>
           ) : (
             <span className="text-xs font-medium text-sky-700">Menunggu tutup hari</span>
           ),
       },
     ],
-    [],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [activeOutsideSupplierFilter, outsideSupplierOptions, activeOutsideSort, currentSheetKey],
   );
 
   const outletRows = useMemo(() => {
@@ -618,19 +743,106 @@ export function DmlSection({
       ? Math.round(((summary.lessCount + summary.moreCount) / summary.dmlUniqueItemCount) * 1000) / 10
       : 0;
 
+  const expandedOutletSupplierScopedItems = useMemo(() => {
+    if (!expandedOutlet) return [];
+    const allDeptItems = itemsByOutlet.get(expandedOutlet) ?? [];
+    if (!isDmlSupplierFilterActive(activeOutletDetailSupplierFilter)) return allDeptItems;
+    return allDeptItems.filter((it) =>
+      matchesDmlSupplierFilter(getReconcileItemVhpSuppliers(it), activeOutletDetailSupplierFilter),
+    );
+  }, [expandedOutlet, itemsByOutlet, activeOutletDetailSupplierFilter]);
+
+  const expandedOutletVisibleItems = useMemo(() => {
+    if (outletDetailFilter === "purchased") {
+      return expandedOutletSupplierScopedItems.filter((it) => it.status !== "unpurchased");
+    }
+    if (outletDetailFilter === "unpurchased") {
+      return expandedOutletSupplierScopedItems.filter((it) => it.status === "unpurchased");
+    }
+    return expandedOutletSupplierScopedItems;
+  }, [expandedOutletSupplierScopedItems, outletDetailFilter]);
+
+  const reconcileResetPageKey = useMemo(
+    () =>
+      JSON.stringify([
+        currentSheetKey,
+        statusFilter,
+        onlineOnly,
+        activeOutletFilter,
+        activeSupplierFilter ?? null,
+        search.trim().toLowerCase(),
+        activeReconcileSort ?? null,
+      ]),
+    [
+      currentSheetKey,
+      statusFilter,
+      onlineOnly,
+      activeOutletFilter,
+      activeSupplierFilter,
+      search,
+      activeReconcileSort,
+    ],
+  );
+
+  const outsideResetPageKey = useMemo(
+    () =>
+      JSON.stringify([
+        currentSheetKey,
+        activeOutsideSupplierFilter ?? null,
+        outsideSearch.trim().toLowerCase(),
+        activeOutsideSort ?? null,
+      ]),
+    [currentSheetKey, activeOutsideSupplierFilter, outsideSearch, activeOutsideSort],
+  );
+
+  const exportRowCount =
+    activeView === "reconcile"
+      ? sortedReconcileItems.length
+      : activeView === "outside"
+        ? sortedOutsideItems.length
+        : expandedOutlet
+          ? expandedOutletVisibleItems.length
+          : outletRows.length;
+
+  function handleExportXlsx() {
+    if (!selected || exportRowCount === 0) return;
+    const dateTag = formatDateID(selected.list_date).replace(/\//g, "-");
+    if (activeView === "reconcile") {
+      const sheet = buildDmlReconcileSheet(sortedReconcileItems, selected.list_date);
+      downloadClientXlsx(buildClientXlsxBytes(sheet), `DML_${dateTag}_Cocokkan_VHP.xlsx`);
+      return;
+    }
+    if (activeView === "outside") {
+      const sheet = buildDmlOutsideSheet(sortedOutsideItems, selected.list_date);
+      downloadClientXlsx(buildClientXlsxBytes(sheet), `DML_${dateTag}_Di_Luar_DML.xlsx`);
+      return;
+    }
+    if (expandedOutlet) {
+      const sheet = buildDmlOutletDetailSheet(expandedOutlet, expandedOutletVisibleItems, selected.list_date);
+      downloadClientXlsx(buildClientXlsxBytes(sheet), `DML_${dateTag}_Outlet_${expandedOutlet}.xlsx`);
+      return;
+    }
+    const sheet = buildDmlOutletsSummarySheet(outletRows, selected.list_date, compareSheet?.list_date ?? null);
+    downloadClientXlsx(buildClientXlsxBytes(sheet), `DML_${dateTag}_Per_Outlet.xlsx`);
+  }
+
   async function handleCopyWa() {
     if (!selected || !reconciliation || !summary || !vhpWindow) return;
     const isReconcileView = activeView === "reconcile";
     const baseScope = isReconcileView && activeOutletFilter !== "ALL" ? activeOutletFilter : "Semua Outlet";
-    const outletScope = isReconcileView && onlineOnly ? `${baseScope} · Belanja Online` : baseScope;
+    const supplierSummary = isReconcileView ? describeDmlSupplierFilter(activeSupplierFilter) : null;
+    const scopeParts = [baseScope];
+    if (isReconcileView && onlineOnly) scopeParts.push("Belanja Online");
+    if (supplierSummary) scopeParts.push(`Supplier: ${supplierSummary}`);
+    const outletScope = scopeParts.join(" · ");
     const linesOut: string[] = [
       `*Ringkasan DML ${formatDateID(selected.list_date)}* (${outletScope})`,
       `Periode VHP: ${rangeText(vhpWindow.dateFrom, vhpWindow.dateTo)}`,
       `Sudah Dibeli: ${summary.purchasedItemCount}/${summary.dmlUniqueItemCount} barang | Belum Dibeli: ${summary.unpurchasedCount} barang${summary.lateTrackedCount > 0 ? ` (${summary.lateTrackedCount} masuk susulan)` : ""} | Di Luar DML: ${summary.outsideDmlCount} barang`,
     ];
     if (activeView === "outside") {
-      linesOut.push(`\n*Di Luar DML (${filteredOutsideItems.length} barang)*`);
-      filteredOutsideItems.forEach((it, idx) => {
+      linesOut.push(`\n*Di Luar DML (${sortedOutsideItems.length} barang)*`);
+      sortedOutsideItems.forEach((it, idx) => {
         linesOut.push(
           `${idx + 1}. ${it.artNo} - ${it.description}: ${fmtQty(it.vhpQty)}${it.unit ? ` ${it.unit}` : ""}${it.suppliers.length > 0 ? ` (${it.suppliers.join(", ")})` : ""}`,
         );
@@ -653,15 +865,17 @@ export function DmlSection({
       }
     } else {
       const targetItems =
-        statusFilter === "all"
-          ? channelScopedItems.filter((it) => it.status === "unpurchased")
-          : filteredReconcileItems;
+        statusFilter === "all" && !isDmlSupplierFilterActive(activeSupplierFilter)
+          ? supplierScopedItems.filter((it) => it.status === "unpurchased")
+          : sortedReconcileItems;
       const listTitle =
-        statusFilter === "all"
+        statusFilter === "all" && !isDmlSupplierFilterActive(activeSupplierFilter)
           ? `Belum Dibeli di VHP (${targetItems.length} barang)`
-          : statusFilter === "late_tracked"
-            ? `Masuk Susulan (${targetItems.length} barang)`
-            : `${dmlMatchStatusLabel(statusFilter)} (${targetItems.length} barang)`;
+          : statusFilter === "all"
+            ? `Hasil Saringan (${targetItems.length} barang)`
+            : statusFilter === "late_tracked"
+              ? `Masuk Susulan (${targetItems.length} barang)`
+              : `${dmlMatchStatusLabel(statusFilter)} (${targetItems.length} barang)`;
       linesOut.push(`\n*${listTitle}*`);
       if (targetItems.length === 0) {
         linesOut.push("Semua barang pada saringan ini sudah tercatat.");
@@ -900,23 +1114,39 @@ export function DmlSection({
                   {`Ringkasan per Outlet (${reconciliation.outlets.length})`}
                 </button>
               </div>
-              <button
-                type="button"
-                onClick={handleCopyWa}
-                className="inline-flex min-h-10 items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-bold text-slate-700 transition hover:bg-slate-50"
-              >
-                {copiedWa ? (
-                  <>
-                    <Check className="h-3.5 w-3.5 text-emerald-700" aria-hidden="true" />
-                    <span className="text-emerald-700">Tersalin!</span>
-                  </>
-                ) : (
-                  <>
-                    <Copy className="h-3.5 w-3.5" aria-hidden="true" />
-                    Salin untuk WA
-                  </>
-                )}
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleExportXlsx}
+                  disabled={exportRowCount === 0}
+                  title={
+                    exportRowCount > 0
+                      ? `Ekspor ${exportRowCount} baris tabel aktif ke Excel (.xlsx) sesuai filter dan urutan saat ini`
+                      : "Tidak ada baris untuk diekspor"
+                  }
+                  className="inline-flex min-h-10 items-center gap-1.5 rounded-xl border border-emerald-700 bg-emerald-700 px-3.5 py-1.5 text-xs font-bold text-white shadow-sm transition hover:bg-emerald-800 disabled:cursor-not-allowed disabled:border-slate-200 disabled:bg-slate-100 disabled:text-slate-400"
+                >
+                  <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                  Ekspor Excel (.xlsx)
+                </button>
+                <button
+                  type="button"
+                  onClick={handleCopyWa}
+                  className="inline-flex min-h-10 items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-bold text-slate-700 transition hover:bg-slate-50"
+                >
+                  {copiedWa ? (
+                    <>
+                      <Check className="h-3.5 w-3.5 text-emerald-700" aria-hidden="true" />
+                      <span className="text-emerald-700">Tersalin!</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                      Salin untuk WA
+                    </>
+                  )}
+                </button>
+              </div>
             </div>
 
             {activeView === "reconcile" && (
@@ -990,6 +1220,18 @@ export function DmlSection({
                     ))}
                   </select>
 
+                  <DmlSupplierFilterButton
+                    label="Supplier VHP"
+                    variant="pill"
+                    rule={activeSupplierFilter}
+                    options={reconcileSupplierOptions}
+                    supplierSortDir={activeReconcileSort?.key === "vhpSupplier" ? activeReconcileSort.dir : null}
+                    onChangeRule={setSupplierFilter}
+                    onChangeSupplierSort={(dir) =>
+                      setReconcileSort(dir ? { key: "vhpSupplier", dir } : null)
+                    }
+                  />
+
                   <div className="relative min-w-[220px] flex-1">
                     <Search
                       className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"
@@ -1006,10 +1248,52 @@ export function DmlSection({
                   </div>
                 </div>
 
+                {(isDmlSupplierFilterActive(activeSupplierFilter) || activeReconcileSort?.key === "vhpSupplier") && (
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    {isDmlSupplierFilterActive(activeSupplierFilter) && (
+                      <span className="inline-flex items-center gap-1.5 rounded-full border border-blue-200 bg-blue-50 px-3 py-1 font-semibold text-blue-900">
+                        {`Supplier VHP: ${describeDmlSupplierFilter(activeSupplierFilter)}`}
+                        <button
+                          type="button"
+                          onClick={() => setSupplierFilter(undefined)}
+                          aria-label="Hapus filter Supplier VHP"
+                          className="rounded-full p-0.5 text-blue-700 hover:bg-blue-100"
+                        >
+                          <X className="h-3 w-3" aria-hidden="true" />
+                        </button>
+                      </span>
+                    )}
+                    {activeReconcileSort?.key === "vhpSupplier" && (
+                      <span className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-slate-100 px-3 py-1 font-semibold text-slate-800">
+                        {activeReconcileSort.dir === "asc" ? "Urut Supplier: A–Z" : "Urut Supplier: Z–A"}
+                        <button
+                          type="button"
+                          onClick={() => setReconcileSort(null)}
+                          aria-label="Reset urutan Supplier VHP"
+                          className="rounded-full p-0.5 text-slate-600 hover:bg-slate-200"
+                        >
+                          <X className="h-3 w-3" aria-hidden="true" />
+                        </button>
+                      </span>
+                    )}
+                  </div>
+                )}
+
                 <DataTable
-                  rows={filteredReconcileItems}
+                  rows={activeReconcileSort?.key === "vhpSupplier" ? sortedReconcileItems : filteredReconcileItems}
                   rowKey={(r) => r.key}
                   pageSize={10}
+                  resetPageKey={reconcileResetPageKey}
+                  sort={
+                    activeReconcileSort && activeReconcileSort.key !== "vhpSupplier"
+                      ? (activeReconcileSort as DataTableSort)
+                      : null
+                  }
+                  onSortChange={(next) =>
+                    setReconcileSort(
+                      next ? { key: next.key as DmlReconcileSort["key"], dir: next.dir } : null,
+                    )
+                  }
                   empty="Tidak ada barang DML yang sesuai dengan saringan ini."
                   columns={reconcileColumns}
                 />
@@ -1030,25 +1314,61 @@ export function DmlSection({
                   )}
                 </div>
 
-                <div className="relative max-w-md">
-                  <Search
-                    className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"
-                    aria-hidden="true"
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <DmlSupplierFilterButton
+                    label="Supplier VHP"
+                    variant="pill"
+                    rule={activeOutsideSupplierFilter}
+                    options={outsideSupplierOptions}
+                    supplierSortDir={activeOutsideSort?.key === "supplier" ? activeOutsideSort.dir : null}
+                    onChangeRule={setOutsideSupplierFilter}
+                    onChangeSupplierSort={(dir) =>
+                      setOutsideSort(dir ? { key: "supplier", dir } : null)
+                    }
                   />
-                  <input
-                    type="search"
-                    value={outsideSearch}
-                    onChange={(e) => setOutsideSearch(e.target.value)}
-                    placeholder="Cari kode VHP, nama barang, atau supplier..."
-                    aria-label="Cari pembelian VHP di luar DML"
-                    className="min-h-11 w-full rounded-xl border border-slate-300 bg-white pl-10 pr-3.5 text-sm text-slate-900 focus:border-navy-800 focus:outline-none"
-                  />
+                  <div className="relative min-w-[220px] max-w-md flex-1">
+                    <Search
+                      className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"
+                      aria-hidden="true"
+                    />
+                    <input
+                      type="search"
+                      value={outsideSearch}
+                      onChange={(e) => setOutsideSearch(e.target.value)}
+                      placeholder="Cari kode VHP, nama barang, atau supplier..."
+                      aria-label="Cari pembelian VHP di luar DML"
+                      className="min-h-11 w-full rounded-xl border border-slate-300 bg-white pl-10 pr-3.5 text-sm text-slate-900 focus:border-navy-800 focus:outline-none"
+                    />
+                  </div>
                 </div>
+
+                {isDmlSupplierFilterActive(activeOutsideSupplierFilter) && (
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    <span className="inline-flex items-center gap-1.5 rounded-full border border-blue-200 bg-blue-50 px-3 py-1 font-semibold text-blue-900">
+                      {`Supplier VHP: ${describeDmlSupplierFilter(activeOutsideSupplierFilter)}`}
+                      <button
+                        type="button"
+                        onClick={() => setOutsideSupplierFilter(undefined)}
+                        aria-label="Hapus filter Supplier VHP Di Luar DML"
+                        className="rounded-full p-0.5 text-blue-700 hover:bg-blue-100"
+                      >
+                        <X className="h-3 w-3" aria-hidden="true" />
+                      </button>
+                    </span>
+                  </div>
+                )}
 
                 <DataTable
                   rows={filteredOutsideItems}
                   rowKey={(r) => r.artNo}
                   pageSize={10}
+                  resetPageKey={outsideResetPageKey}
+                  sort={activeOutsideSort as DataTableSort | null}
+                  onSortChange={(next) =>
+                    setOutsideSort(
+                      next ? { key: next.key as DmlOutsideSort["key"], dir: next.dir } : null,
+                    )
+                  }
                   empty="Tidak ada pembelian VHP di luar daftar DML pada periode ini."
                   columns={outsideColumns}
                 />
@@ -1091,12 +1411,17 @@ export function DmlSection({
                     {outletRows.map((o) => {
                       const isOpen = expandedOutlet === o.outlet;
                       const allDeptItems = itemsByOutlet.get(o.outlet) ?? [];
-                      const visibleDeptItems =
-                        outletDetailFilter === "purchased"
-                          ? allDeptItems.filter((it) => it.status !== "unpurchased")
-                          : outletDetailFilter === "unpurchased"
-                            ? allDeptItems.filter((it) => it.status === "unpurchased")
-                            : allDeptItems;
+                      const deptSupplierOptions = isOpen
+                        ? collectDmlSupplierOptions(allDeptItems.map(getReconcileItemVhpSuppliers))
+                        : [];
+                      const deptScopedCountAll = isOpen ? expandedOutletSupplierScopedItems.length : allDeptItems.length;
+                      const deptScopedPurchased = isOpen
+                        ? expandedOutletSupplierScopedItems.filter((it) => it.status !== "unpurchased").length
+                        : o.purchasedLines;
+                      const deptScopedUnpurchased = isOpen
+                        ? expandedOutletSupplierScopedItems.filter((it) => it.status === "unpurchased").length
+                        : o.unpurchasedLines;
+                      const visibleDeptItems = isOpen ? expandedOutletVisibleItems : allDeptItems;
                       const pct = o.fulfillmentPct ?? 0;
 
                       return (
@@ -1182,9 +1507,9 @@ export function DmlSection({
                                 <div className="inline-flex flex-wrap gap-1 rounded-xl bg-slate-100 p-1">
                                   {(
                                     [
-                                      { id: "all", label: `Semua (${allDeptItems.length})` },
-                                      { id: "purchased", label: `Sudah Dibeli (${o.purchasedLines})` },
-                                      { id: "unpurchased", label: `Belum Dibeli (${o.unpurchasedLines})` },
+                                      { id: "all", label: `Semua (${deptScopedCountAll})` },
+                                      { id: "purchased", label: `Sudah Dibeli (${deptScopedPurchased})` },
+                                      { id: "unpurchased", label: `Belum Dibeli (${deptScopedUnpurchased})` },
                                     ] as const
                                   ).map((opt) => (
                                     <button
@@ -1202,6 +1527,13 @@ export function DmlSection({
                                     </button>
                                   ))}
                                 </div>
+                                <DmlSupplierFilterButton
+                                  label="Supplier VHP"
+                                  variant="pill"
+                                  rule={activeOutletDetailSupplierFilter}
+                                  options={deptSupplierOptions}
+                                  onChangeRule={(next) => setOutletDetailSupplierFilter(o.outlet, next)}
+                                />
                               </div>
 
                               <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
@@ -1211,7 +1543,18 @@ export function DmlSection({
                                       <th>Barang</th>
                                       <th className="text-right">Diminta Outlet</th>
                                       <th className="text-right">Dibeli VHP</th>
-                                      <th>Tanggal &amp; Supplier VHP</th>
+                                      <th>
+                                        <div className="inline-flex items-center gap-1">
+                                          <span>Tanggal &amp; Supplier VHP</span>
+                                          <DmlSupplierFilterButton
+                                            label="Supplier VHP"
+                                            variant="icon"
+                                            rule={activeOutletDetailSupplierFilter}
+                                            options={deptSupplierOptions}
+                                            onChangeRule={(next) => setOutletDetailSupplierFilter(o.outlet, next)}
+                                          />
+                                        </div>
+                                      </th>
                                       <th>Status</th>
                                     </tr>
                                   </thead>
@@ -1315,7 +1658,7 @@ export function DmlSection({
                                             <span
                                               className={`inline-block whitespace-nowrap rounded-full px-2.5 py-1 text-xs font-bold ${statusBadgeClass(it.status, it.lateTracked)}`}
                                             >
-                                              {statusBadgeText(it.status, it.lateTracked, selected?.list_date)}
+                                              {formatDmlStatusLabel(it.status, it.lateTracked, selected?.list_date)}
                                             </span>
                                           </td>
                                         </tr>

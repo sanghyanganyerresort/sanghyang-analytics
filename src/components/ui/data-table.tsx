@@ -4,9 +4,16 @@ import { Fragment, useMemo, useState } from "react";
 import { ArrowDown, ArrowUp, ChevronLeft, ChevronRight } from "lucide-react";
 import { cn } from "@/lib/utils";
 
+export interface DataTableSort {
+  key: string;
+  dir: "asc" | "desc";
+}
+
 export interface Column<T> {
   key: string;
   header: React.ReactNode;
+  /** Elemen tambahan di samping tombol urut pada header (mis. ikon filter kolom), dirender sejajar tanpa nested button. */
+  headerAction?: React.ReactNode;
   /** Value to sort on; a column without it is not sortable. */
   sort?: (row: T) => number | string | null;
   render: (row: T) => React.ReactNode;
@@ -18,15 +25,17 @@ export interface Column<T> {
 export function sortRows<T>(
   rows: T[],
   columns: Column<T>[],
-  sort: { key: string; dir: "asc" | "desc" } | null,
+  sort: DataTableSort | null,
 ): T[] {
   const col = sort ? columns.find((c) => c.key === sort.key) : undefined;
   if (!sort || !col?.sort) return rows;
   const get = col.sort;
   const dir = sort.dir === "asc" ? 1 : -1;
   return [...rows].sort((a, b) => {
-    const x = get(a);
-    const y = get(b);
+    const rawX = get(a);
+    const rawY = get(b);
+    const x = typeof rawX === "number" && !Number.isFinite(rawX) ? null : rawX;
+    const y = typeof rawY === "number" && !Number.isFinite(rawY) ? null : rawY;
     if (x === y) return 0;
     if (x === null) return 1;
     if (y === null) return -1;
@@ -49,6 +58,9 @@ export function DataTable<T>({
   rowKey,
   pageSize = 10,
   initialSort,
+  sort: controlledSort,
+  onSortChange,
+  resetPageKey = "",
   rank = false,
   empty = "Tidak ada data.",
   className,
@@ -58,19 +70,27 @@ export function DataTable<T>({
   columns: Column<T>[];
   rowKey: (row: T) => string;
   pageSize?: number;
-  initialSort?: { key: string; dir: "asc" | "desc" };
+  initialSort?: DataTableSort;
+  /** Pengurutan terkendali opsional agar induk (mis. tombol ekspor Excel) selalu selaras dengan urutan tabel. */
+  sort?: DataTableSort | null;
+  onSortChange?: (next: DataTableSort | null) => void;
+  /** Kunci konteks opsional untuk mereset halaman ke halaman 1 saat filter/sort eksternal/lembar berubah. */
+  resetPageKey?: string;
   rank?: boolean;
   empty?: React.ReactNode;
   className?: string;
   /** A row with its own state (forms): the columns then only give headers and sorting. */
   renderRow?: (row: T) => React.ReactNode;
 }) {
-  const [sort, setSort] = useState(initialSort ?? null);
-  const [page, setPage] = useState(0);
+  const [internalSort, setInternalSort] = useState<DataTableSort | null>(initialSort ?? null);
+  const [pageState, setPageState] = useState<{ key: string; page: number }>({ key: resetPageKey, page: 0 });
+  const activeSort = controlledSort !== undefined ? controlledSort : internalSort;
+  const page = pageState.key === resetPageKey ? pageState.page : 0;
+  const setPage = (nextPage: number) => setPageState({ key: resetPageKey, page: nextPage });
 
   const sorted = useMemo(
-    () => sortRows(rows, columns, sort),
-    [rows, columns, sort],
+    () => sortRows(rows, columns, activeSort),
+    [rows, columns, activeSort],
   );
 
   const pages = Math.max(1, Math.ceil(sorted.length / pageSize));
@@ -79,11 +99,16 @@ export function DataTable<T>({
   const shown = sorted.slice(current * pageSize, current * pageSize + pageSize);
 
   const toggle = (key: string) => {
-    setSort((s) =>
-      s?.key === key
-        ? { key, dir: s.dir === "desc" ? "asc" : "desc" }
-        : { key, dir: "desc" },
-    );
+    const next: DataTableSort =
+      activeSort?.key === key
+        ? { key, dir: activeSort.dir === "desc" ? "asc" : "desc" }
+        : { key, dir: "desc" };
+    if (onSortChange) {
+      onSortChange(next);
+    }
+    if (controlledSort === undefined) {
+      setInternalSort(next);
+    }
     setPage(0);
   };
 
@@ -105,36 +130,44 @@ export function DataTable<T>({
                     c.className,
                   )}
                   aria-sort={
-                    sort?.key === c.key
-                      ? sort.dir === "asc"
+                    activeSort?.key === c.key
+                      ? activeSort.dir === "asc"
                         ? "ascending"
                         : "descending"
                       : undefined
                   }
                 >
-                  {c.sort ? (
-                    <button
-                      type="button"
-                      onClick={() => toggle(c.key)}
-                      className={cn(
-                        "inline-flex items-center gap-1 font-[inherit] uppercase",
-                        c.align === "right" && "flex-row-reverse",
-                      )}
-                    >
-                      {c.header}
-                      {sort?.key === c.key ? (
-                        sort.dir === "desc" ? (
-                          <ArrowDown className="h-3.5 w-3.5" />
+                  <div
+                    className={cn(
+                      "inline-flex items-center gap-1",
+                      c.align === "right" && "justify-end",
+                    )}
+                  >
+                    {c.sort ? (
+                      <button
+                        type="button"
+                        onClick={() => toggle(c.key)}
+                        className={cn(
+                          "inline-flex items-center gap-1 font-[inherit] uppercase",
+                          c.align === "right" && "flex-row-reverse",
+                        )}
+                      >
+                        {c.header}
+                        {activeSort?.key === c.key ? (
+                          activeSort.dir === "desc" ? (
+                            <ArrowDown className="h-3.5 w-3.5" />
+                          ) : (
+                            <ArrowUp className="h-3.5 w-3.5" />
+                          )
                         ) : (
-                          <ArrowUp className="h-3.5 w-3.5" />
-                        )
-                      ) : (
-                        <span className="h-3.5 w-3.5" />
-                      )}
-                    </button>
-                  ) : (
-                    c.header
-                  )}
+                          <span className="h-3.5 w-3.5" />
+                        )}
+                      </button>
+                    ) : (
+                      c.header
+                    )}
+                    {c.headerAction}
+                  </div>
                 </th>
               ))}
             </tr>
