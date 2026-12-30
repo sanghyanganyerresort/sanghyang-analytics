@@ -566,6 +566,9 @@ def test_inventory_dump_readonly_allowlist_java_guard_and_forbidden_procedures(t
         "dump-l-besthisbl.p",
         "dump-l-ophisbl.p",
         "stock-houtgoing-btn-gobl.p",
+        "prepare-sall-onhandhisbl.p",
+        "sall-onhandhis-btn-gobl.p",
+        "cr-matreconhisbl.p",
     )
     forbidden_procs = (
         "stock-movelist-btn-gobl.p",
@@ -645,7 +648,7 @@ def test_inventory_dump_readonly_allowlist_java_guard_and_forbidden_procedures(t
 
 
 def test_historical_stock_export_filter_and_storage_guard():
-    """Saringan arsip stok historis menyertakan saldo periode, saldo dorman, mutasi gudang sasaran, lawan transfer, dan menolak path storage di luar vhp-exports/."""
+    """Saringan arsip stok historis menyertakan onhand, rekonsiliasi, outgoing/transfer gudang sasaran, dan menolak path storage di luar vhp-exports/."""
     import importlib.util
 
     script_path = Path(__file__).resolve().parents[2] / "scripts" / "ops" / "export-vhp-historical-stock.py"
@@ -655,53 +658,52 @@ def test_historical_stock_export_filter_and_storage_guard():
     spec.loader.exec_module(mod)
 
     assert mod.resolve_period_bounds("2026-11") == ("2026-11-01", "2026-11-30")
+    assert mod.resolve_prev_period_month("2026-11") == "2026-10"
+    assert mod.resolve_prev_period_month("2026-01") == "2025-12"
 
-    snap = mod.filter_historical_snapshot(
+    snap = mod.build_historical_snapshot(
         period_month="2026-11",
+        prev_period_month="2026-10",
         store_no=29,
         stores_rows=[{"lager-nr": 1, "bezeich": "MAIN STORE"}, {"lager-nr": 29, "bezeich": "SUNSET GRILL STORE"}],
-        besthis_rows=[
-            {"lager-nr": 29, "artnr": 1107782, "anf-best-dat": "2026-11-01", "anz-anf-best": 5.0},
-            {"lager-nr": 29, "artnr": 1101013, "anf-best-dat": "2026-09-01", "anz-anf-best": 2.0},
-            {"lager-nr": 29, "artnr": 1101013, "anf-best-dat": "2026-10-01", "anz-anf-best": 3.0},
-            {"lager-nr": 1, "artnr": 1107782, "anf-best-dat": "2026-11-01", "anz-anf-best": 99.0},
-        ],
-        ophis_rows=[
-            {"lager-nr": 29, "artnr": 1107782, "datum": "2026-11-05", "op-art": 2, "anzahl": 25.0, "lscheinnr": "TR-001", "docu-nr": "D-001"},
-            {"lager-nr": 1, "artnr": 1107782, "datum": "2026-11-05", "op-art": 4, "anzahl": 25.0, "lscheinnr": "TR-001", "docu-nr": "D-001"},
-            {"lager-nr": 1, "artnr": 1107782, "datum": "2026-11-06", "op-art": 4, "anzahl": 10.0, "lscheinnr": "TR-999", "docu-nr": "D-999"},
-            {"lager-nr": 29, "artnr": 1107782, "datum": "2026-10-31", "op-art": 2, "anzahl": 10.0, "lscheinnr": "TR-OLD", "docu-nr": "D-OLD"},
+        main_groups_rows=[{"endkum": 1, "bezeich": "FOOD"}, {"endkum": 2, "bezeich": "BEVERAGE"}],
+        bestand_rows=[
+            {"lager-nr": 29, "artnr": 1107782, "anf-best-dat": "2026-12-01", "anz-anf-best": 12.0},
+            {"lager-nr": 1, "artnr": 1107782, "anf-best-dat": "2026-12-01", "anz-anf-best": 50.0},
         ],
         op_rows=[
             {"lager-nr": 1, "pos": 29, "artnr": 1107782, "datum": "2026-11-10", "op-art": 4, "loeschflag": 0, "anzahl": 5.0},
             {"lager-nr": 1, "pos": 29, "artnr": 1107782, "datum": "2026-11-10", "op-art": 4, "loeschflag": 2, "anzahl": 5.0},
         ],
-        bestand_rows=[
-            {"lager-nr": 29, "artnr": 1107782, "anf-best-dat": "2026-12-01", "anz-anf-best": 12.0},
-            {"lager-nr": 1, "artnr": 1107782, "anf-best-dat": "2026-12-01", "anz-anf-best": 50.0},
-        ],
+        onhand_prev_by_group={"1": [{"flag": 0, "s": "1107782 Beras"}]},
+        onhand_period_by_group={"1": [{"flag": 0, "s": "1107782 Beras"}]},
+        reconcile_summary_rows=[{"nr": 1, "zwkum": 107, "bezeich": "Groceries", "prevval": 100.0}],
+        reconcile_detail_rows=[{"nr": 1, "artnr": 1107782, "bezeich": "Beras", "prevval": 100.0}],
+        reconcile_meta={"lager_bez": "SUNSET GRILL STORE", "err_code": 0},
         houtgoing_rows=[
             {"f-lager": 29, "f-bezeich": "SUNSET GRILL STORE", "t-bezeich": "KITCHEN STORE", "artnr": "1107782", "qty": 2.0},
             {"f-lager": 1, "f-bezeich": "MAIN STORE", "t-bezeich": "29 SUNSET GRILL STORE", "artnr": "1107782", "qty": 25.0},
             {"f-lager": 1, "f-bezeich": "MAIN STORE", "t-bezeich": "BAR STORE", "artnr": "2200001", "qty": 10.0},
         ],
-        stockin_rows=[],
+        stockin_target_rows=[
+            {"iSt": 29, "iArticle": 1107782, "sSupplier": "Transfer", "dQuantity": 25.0},
+        ],
+        stockin_all_rows=[
+            {"iSt": 29, "iArticle": 1107782, "sSupplier": "Transfer", "dQuantity": 25.0},
+            {"iSt": 5, "iArticle": 1107782, "sSupplier": "Transfer", "dQuantity": 2.0},
+            {"iSt": 1, "iArticle": 1107782, "sSupplier": "PT SUPPLIER", "dQuantity": 100.0},
+        ],
         business_date="2026-12-30",
     )
 
     assert len(snap["bestand_target"]) == 1
     assert snap["bestand_target"][0]["anz-anf-best"] == 12.0
-    assert len(snap["besthis_period"]) == 1
-    assert snap["besthis_period"][0]["artnr"] == 1107782
-    assert len(snap["besthis_prior_dormant"]) == 1
-    assert snap["besthis_prior_dormant"][0]["anf-best-dat"] == "2026-10-01"
-    assert len(snap["ophis_target"]) == 1
-    assert len(snap["ophis_counterparty"]) == 1
-    assert snap["ophis_counterparty"][0]["lager-nr"] == 1
     assert len(snap["op_period"]) == 1
     assert len(snap["houtgoing"]) == 2
     assert snap["counts"]["houtgoing_all_cloud_rows"] == 3
     assert "BAR STORE" in snap["houtgoing_distinct_destinations"]
+    assert len(snap["stockin_target"]) == 1
+    assert len(snap["stockin_all_transfers"]) == 2
 
     with pytest.raises(ValueError):
         mod.upload_private_supabase_storage(object_path="vhp-runtime/o4glrt.jar", gzip_bytes=b"x")
@@ -710,7 +712,7 @@ def test_historical_stock_export_filter_and_storage_guard():
 
 
 def test_historical_stock_export_orchestration_bootstraps_and_validates_contracts(tmp_path: Path, monkeypatch):
-    """export_historical_stock memanggil bootstrap_from_windows_vhp(settings) dengan benar dan seluruh kontrak prosedur lolos _build_params_payload."""
+    """export_historical_stock memanggil bootstrap_from_windows_vhp(settings) dengan benar dan seluruh kontrak prosedur tersaring AppServer lolos _build_params_payload."""
     import gzip
     import importlib.util
     import json
@@ -742,19 +744,24 @@ def test_historical_stock_export_orchestration_bootstraps_and_validates_contract
             called_procs.append(proc)
             if cid == "today":
                 out[cid] = {"to-day": "2026-12-30"}
-            elif cid == "stores":
-                out[cid] = {"t-l-lager": [{"lager-nr": 29, "bezeich": "SUNSET GRILL STORE"}]}
+            elif cid == "prep_oh":
+                out[cid] = {
+                    "t-l-lager": [{"lager-nr": 29, "bezeich": "SUNSET GRILL STORE"}],
+                    "t-l-hauptgrp": [{"endkum": 1, "bezeich": "FOOD"}, {"endkum": 2, "bezeich": "BEVERAGE"}],
+                }
             elif cid == "bestand":
                 out[cid] = {"t-l-bestand": [{"lager-nr": 29, "artnr": 1107782, "anf-best-dat": "2026-12-01", "anz-anf-best": 10.0}]}
-            elif cid == "besthis":
-                out[cid] = {"t-l-besthis": [{"lager-nr": 29, "artnr": 1107782, "anf-best-dat": "2026-11-01", "anz-anf-best": 5.0}]}
-            elif cid == "ophis":
-                out[cid] = {"t-l-ophis": []}
             elif cid == "op":
                 out[cid] = {"t-l-op": []}
+            elif cid.startswith("oh_"):
+                out[cid] = {"done": True, "str-list": [{"flag": 0, "s": "1107782 Beras"}]}
+            elif cid == "recon_sum":
+                out[cid] = {"lager-bez": "SUNSET GRILL STORE", "err-code": 0, "art-bestand": []}
+            elif cid == "recon_det":
+                out[cid] = {"art-bestand": [{"artnr": 1107782, "prevval": 50000.0}]}
             elif cid == "houtgoing":
                 out[cid] = {"t-list": []}
-            elif cid == "stockin":
+            elif cid.startswith("stockin"):
                 out[cid] = {"stockin-list": []}
         return out
 
@@ -769,16 +776,12 @@ def test_historical_stock_export_orchestration_bootstraps_and_validates_contract
     assert out_gz.is_file()
     parsed = json.loads(gzip.decompress(out_gz.read_bytes()).decode("utf-8"))
     assert parsed["counts"]["bestand_target_rows"] == 1
-    assert parsed["counts"]["besthis_period_rows"] == 1
-    assert called_procs == [
-        "read-todaybl.p",
-        "dump-l-lagerbl.p",
-        "dump-l-bestandbl.p",
-        "dump-l-besthisbl.p",
-        "dump-l-ophisbl.p",
-        "dump-l-opbl.p",
-        "stock-houtgoing-btn-gobl.p",
-        "stock-inlistbl.p",
-    ]
+    assert parsed["counts"]["reconcile_detail_rows"] == 1
+    assert "dump-l-besthisbl.p" not in called_procs
+    assert "dump-l-ophisbl.p" not in called_procs
+    assert "sall-onhandhis-btn-gobl.p" in called_procs
+    assert "cr-matreconhisbl.p" in called_procs
+    assert "stock-houtgoing-btn-gobl.p" in called_procs
+    assert "stock-inlistbl.p" in called_procs
 
 

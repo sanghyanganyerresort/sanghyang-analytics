@@ -90,6 +90,9 @@ EXTRA_VERIFIED_READONLY_PROCEDURES: frozenset[str] = frozenset(
         "dump-l-besthisbl.p",
         "dump-l-ophisbl.p",
         "stock-houtgoing-btn-gobl.p",
+        "prepare-sall-onhandhisbl.p",
+        "sall-onhandhis-btn-gobl.p",
+        "cr-matreconhisbl.p",
     }
 )
 
@@ -490,6 +493,78 @@ EXTRA_READONLY_PROCEDURE_SPECS: dict[str, dict[str, Any]] = {
                 {"name": "t-qty", "type": "DECIMAL", "extent": 0},
                 {"name": "t-price", "type": "DECIMAL", "extent": 0},
                 {"name": "t-val", "type": "DECIMAL", "extent": 0},
+            ]
+        },
+    },
+    "prepare-sall-onhandhisbl.p": {
+        "domain": "Inventory & Costing",
+        "sync_target": "inv_onhand_history_meta",
+        "params": [
+            {"name": "show-price", "mode": "OUTPUT", "type": "LOGICAL"},
+            {"name": "avail-l-untergrup", "mode": "OUTPUT", "type": "LOGICAL"},
+            {"name": "t-l-lager", "mode": "OUTPUT", "type": "TEMP-TABLE", "table": "l-lager"},
+            {"name": "t-l-hauptgrp", "mode": "OUTPUT", "type": "TEMP-TABLE", "table": "l-hauptgrp"},
+        ],
+        "tt_columns": {
+            "t-l-lager": [
+                {"name": "bezeich", "type": "CHARACTER", "extent": 0},
+                {"name": "lager-nr", "type": "INTEGER", "extent": 0},
+                {"name": "betriebsnr", "type": "INTEGER", "extent": 0},
+            ],
+            "t-l-hauptgrp": [
+                {"name": "endkum", "type": "INTEGER", "extent": 0},
+                {"name": "bezeich", "type": "CHARACTER", "extent": 0},
+            ],
+        },
+    },
+    "sall-onhandhis-btn-gobl.p": {
+        "domain": "Inventory & Costing",
+        "sync_target": "inv_onhand_history",
+        "params": [
+            {"name": "anf-date", "mode": "INPUT", "type": "DATE", "default": None},
+            {"name": "end-date", "mode": "INPUT", "type": "DATE", "default": None},
+            {"name": "all-flag", "mode": "INPUT", "type": "LOGICAL", "default": False},
+            {"name": "show-price", "mode": "INPUT", "type": "LOGICAL", "default": False},
+            {"name": "zero-flag", "mode": "INPUT", "type": "LOGICAL", "default": False},
+            {"name": "from-grp", "mode": "INPUT", "type": "INTEGER", "default": 0},
+            {"name": "from-lager", "mode": "INPUT", "type": "INTEGER", "default": 0},
+            {"name": "to-lager", "mode": "INPUT", "type": "INTEGER", "default": 0},
+            {"name": "sorttype", "mode": "INPUT", "type": "INTEGER", "default": 0},
+            {"name": "mattype", "mode": "INPUT", "type": "INTEGER", "default": 0},
+            {"name": "done", "mode": "OUTPUT", "type": "LOGICAL"},
+            {"name": "str-list", "mode": "OUTPUT", "type": "TEMP-TABLE", "table": "str-list"},
+        ],
+        "tt_columns": {
+            "str-list": [
+                {"name": "flag", "type": "INTEGER", "extent": 0},
+                {"name": "s", "type": "CHARACTER", "extent": 0},
+            ]
+        },
+    },
+    "cr-matreconhisbl.p": {
+        "domain": "Inventory & Costing",
+        "sync_target": "inv_reconciliation_history_detail",
+        "params": [
+            {"name": "to-date", "mode": "INPUT", "type": "DATE", "default": None},
+            {"name": "lager-no", "mode": "INPUT", "type": "INTEGER", "default": 0},
+            {"name": "from-main", "mode": "INPUT", "type": "INTEGER", "default": 0},
+            {"name": "to-main", "mode": "INPUT", "type": "INTEGER", "default": 0},
+            {"name": "sort-type", "mode": "INPUT", "type": "INTEGER", "default": 0},
+            {"name": "art-bestand", "mode": "OUTPUT", "type": "TEMP-TABLE", "table": "art-bestand"},
+        ],
+        "tt_columns": {
+            "art-bestand": [
+                {"name": "nr", "type": "INTEGER", "extent": 0},
+                {"name": "zwkum", "type": "INTEGER", "extent": 0},
+                {"name": "bezeich", "type": "CHARACTER", "extent": 0},
+                {"name": "prevval", "type": "DECIMAL", "extent": 0},
+                {"name": "adjust", "type": "DECIMAL", "extent": 0},
+                {"name": "inval", "type": "DECIMAL", "extent": 0},
+                {"name": "outval", "type": "DECIMAL", "extent": 0},
+                {"name": "actval", "type": "DECIMAL", "extent": 0},
+                {"name": "inv-acct", "type": "CHARACTER", "extent": 0},
+                {"name": "fibukonto", "type": "CHARACTER", "extent": 0},
+                {"name": "artnr", "type": "INTEGER", "extent": 0},
             ]
         },
     },

@@ -81,7 +81,10 @@ public final class OpenEdgeDirectRunner {
             "dump-l-opbl.p",
             "dump-l-besthisbl.p",
             "dump-l-ophisbl.p",
-            "stock-houtgoing-btn-gobl.p"
+            "stock-houtgoing-btn-gobl.p",
+            "prepare-sall-onhandhisbl.p",
+            "sall-onhandhis-btn-gobl.p",
+            "cr-matreconhisbl.p"
         ))
     );
 
