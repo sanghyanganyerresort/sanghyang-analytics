@@ -709,3 +709,76 @@ def test_historical_stock_export_filter_and_storage_guard():
         mod.upload_private_supabase_storage(object_path="vhp-exports/../vhp-runtime/o4glrt.jar", gzip_bytes=b"x")
 
 
+def test_historical_stock_export_orchestration_bootstraps_and_validates_contracts(tmp_path: Path, monkeypatch):
+    """export_historical_stock memanggil bootstrap_from_windows_vhp(settings) dengan benar dan seluruh kontrak prosedur lolos _build_params_payload."""
+    import gzip
+    import importlib.util
+    import json
+
+    from vhp_linux.cloud_client import _build_params_payload, _load_allowlist
+
+    script_path = Path(__file__).resolve().parents[2] / "scripts" / "ops" / "export-vhp-historical-stock.py"
+    spec = importlib.util.spec_from_file_location("export_vhp_historical_stock_e2e", script_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    tmp_settings = load_settings(
+        vhp_source_dir=WORKSPACE_ROOT,
+        data_dir=tmp_path / "data",
+        vhp_cloud_runtime_dir=tmp_path / "empty_runtime",
+        vhp_cloud_o4glrt_jar=tmp_path / "empty_runtime" / "o4glrt.jar",
+    )
+    called_procs: list[str] = []
+
+    def fake_batch(conn, settings, calls_spec, *, timeout_s=None, chunk_size=200):
+        allowlist = _load_allowlist(conn)
+        out = {}
+        for cid, proc_name, vals in calls_spec:
+            proc = proc_name.strip().lower()
+            assert proc in allowlist, f"{proc} tidak ada di allowlist"
+            payload = _build_params_payload(conn, proc, input_values=vals)
+            assert payload, f"{proc} tidak punya payload parameter"
+            called_procs.append(proc)
+            if cid == "today":
+                out[cid] = {"to-day": "2026-12-30"}
+            elif cid == "stores":
+                out[cid] = {"t-l-lager": [{"lager-nr": 29, "bezeich": "SUNSET GRILL STORE"}]}
+            elif cid == "bestand":
+                out[cid] = {"t-l-bestand": [{"lager-nr": 29, "artnr": 1107782, "anf-best-dat": "2026-12-01", "anz-anf-best": 10.0}]}
+            elif cid == "besthis":
+                out[cid] = {"t-l-besthis": [{"lager-nr": 29, "artnr": 1107782, "anf-best-dat": "2026-11-01", "anz-anf-best": 5.0}]}
+            elif cid == "ophis":
+                out[cid] = {"t-l-ophis": []}
+            elif cid == "op":
+                out[cid] = {"t-l-op": []}
+            elif cid == "houtgoing":
+                out[cid] = {"t-list": []}
+            elif cid == "stockin":
+                out[cid] = {"stockin-list": []}
+        return out
+
+    monkeypatch.setattr(mod, "load_settings", lambda: tmp_settings)
+    monkeypatch.setattr(mod, "_require_cloud_live_prerequisites", lambda s: None)
+    monkeypatch.setattr(mod, "_ensure_cloud_operator_verified", lambda c, s: {"operator_verified": {"userinit": "99"}})
+    monkeypatch.setattr(mod, "_call_cloud_readonly_batch", fake_batch)
+
+    out_gz = tmp_path / "out.json.gz"
+    summary = mod.export_historical_stock(period_month="2026-11", store_no=29, output_path=out_gz)
+    assert summary["ok"] is True
+    assert out_gz.is_file()
+    parsed = json.loads(gzip.decompress(out_gz.read_bytes()).decode("utf-8"))
+    assert parsed["counts"]["bestand_target_rows"] == 1
+    assert parsed["counts"]["besthis_period_rows"] == 1
+    assert called_procs == [
+        "read-todaybl.p",
+        "dump-l-lagerbl.p",
+        "dump-l-bestandbl.p",
+        "dump-l-besthisbl.p",
+        "dump-l-ophisbl.p",
+        "dump-l-opbl.p",
+        "stock-houtgoing-btn-gobl.p",
+        "stock-inlistbl.p",
+    ]
+
+

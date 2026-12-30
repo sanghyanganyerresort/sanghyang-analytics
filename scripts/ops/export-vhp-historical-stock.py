@@ -292,8 +292,10 @@ def export_historical_stock(
         raise RuntimeError("VHP_CLOUD_READONLY wajib aktif.")
     _require_cloud_live_prerequisites(settings)
 
-    with connect_db(settings.db_path) as conn:
-        bootstrap_from_windows_vhp(conn, settings)
+    settings.data_dir.mkdir(parents=True, exist_ok=True)
+    bootstrap_from_windows_vhp(settings, force=False)
+    conn = connect_db(settings.db_path)
+    try:
         op_info = _ensure_cloud_operator_verified(conn, settings)
         op_userinit = str(
             (op_info.get("operator_verified") or {}).get("userinit") or settings.cloud_userinit or ""
@@ -384,6 +386,8 @@ def export_historical_stock(
         )
         houtgoing_rows = list(reports_res.get("houtgoing", {}).get("t-list", []))
         stockin_rows = list(reports_res.get("stockin", {}).get("stockin-list", []))
+    finally:
+        conn.close()
 
     snapshot = filter_historical_snapshot(
         period_month=period_month,
