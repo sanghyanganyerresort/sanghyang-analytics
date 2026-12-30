@@ -610,39 +610,9 @@ public final class OpenEdgeDirectRunner {
                         dtTos[f] = dateToFilters.get(lk);
                     }
                 }
+                Object[] rowVals = new Object[fieldCount];
                 while (rs.next()) {
-                    if (hasFilters) {
-                        boolean keep = true;
-                        for (int f = 0; f < fieldCount && keep; f++) {
-                            if (eqTargets[f] != null) {
-                                Integer iv = toInteger(rs.getObject(colStarts[f]));
-                                if (iv == null || !iv.equals(eqTargets[f])) {
-                                    keep = false;
-                                }
-                            }
-                            if (keep && (dtFroms[f] != null || dtTos[f] != null)) {
-                                Object dObj = serializeScalar(rs.getObject(colStarts[f]), proTypes[f]);
-                                String ds = dObj == null ? "" : String.valueOf(dObj);
-                                if (ds.length() > 10) {
-                                    ds = ds.substring(0, 10);
-                                }
-                                if (ds.length() < 10) {
-                                    keep = false;
-                                } else {
-                                    if (dtFroms[f] != null && ds.compareTo(dtFroms[f]) < 0) {
-                                        keep = false;
-                                    }
-                                    if (keep && dtTos[f] != null && ds.compareTo(dtTos[f]) > 0) {
-                                        keep = false;
-                                    }
-                                }
-                            }
-                        }
-                        if (!keep) {
-                            continue;
-                        }
-                    }
-                    Map<String, Object> row = new LinkedHashMap<>();
+                    boolean keep = true;
                     for (int f = 0; f < fieldCount; f++) {
                         int colIdx = colStarts[f];
                         if (extents[f] > 0) {
@@ -650,10 +620,48 @@ public final class OpenEdgeDirectRunner {
                             for (int e = 0; e < extents[f]; e++) {
                                 arr.add(serializeScalar(rs.getObject(colIdx + e), proTypes[f]));
                             }
-                            row.put(fnames[f], arr);
+                            rowVals[f] = arr;
                         } else {
-                            row.put(fnames[f], serializeScalar(rs.getObject(colIdx), proTypes[f]));
+                            Object rawObj = rs.getObject(colIdx);
+                            if (hasFilters) {
+                                if (eqTargets[f] != null) {
+                                    Integer iv = toInteger(rawObj);
+                                    if (iv == null || !iv.equals(eqTargets[f])) {
+                                        keep = false;
+                                        break;
+                                    }
+                                }
+                                Object serObj = serializeScalar(rawObj, proTypes[f]);
+                                if (dtFroms[f] != null || dtTos[f] != null) {
+                                    String ds = serObj == null ? "" : String.valueOf(serObj);
+                                    if (ds.length() > 10) {
+                                        ds = ds.substring(0, 10);
+                                    }
+                                    if (ds.length() < 10) {
+                                        keep = false;
+                                        break;
+                                    }
+                                    if (dtFroms[f] != null && ds.compareTo(dtFroms[f]) < 0) {
+                                        keep = false;
+                                        break;
+                                    }
+                                    if (dtTos[f] != null && ds.compareTo(dtTos[f]) > 0) {
+                                        keep = false;
+                                        break;
+                                    }
+                                }
+                                rowVals[f] = serObj;
+                            } else {
+                                rowVals[f] = serializeScalar(rawObj, proTypes[f]);
+                            }
                         }
+                    }
+                    if (!keep) {
+                        continue;
+                    }
+                    Map<String, Object> row = new LinkedHashMap<>(fieldCount * 2);
+                    for (int f = 0; f < fieldCount; f++) {
+                        row.put(fnames[f], rowVals[f]);
                     }
                     rows.add(row);
                 }
