@@ -29,6 +29,8 @@ import {
   canViewMarketingSchedule,
   canViewRequesterWorkOrder,
   defaultHomePathForUser,
+  departmentLabelForUser,
+  formatActorDepartments,
   formatDisplayUsername,
   getUserCapabilities,
   isDashboardOnlyUser,
@@ -1478,5 +1480,55 @@ describe("notifikasi Outgoing lintas departemen khusus yudi & gita (hanya loncen
     ]);
     expect(canViewAllOutgoingNotifications("fadil", { STRICT_DATA_SHEETS_ONLY_USERNAMES: "fadil" })).toBe(false);
     expect(outgoingNotificationStoresForUser("fadil", { STRICT_DATA_SHEETS_ONLY_USERNAMES: "fadil" })).toEqual([]);
+  });
+
+  it("memetakan departemen / peran resmi seluruh 29 akun (amy=Cost Control, supomo=D'Bar, vino/fadli=DBC) dengan prioritas DB dan dedup multi-penginput", () => {
+    expect(departmentLabelForUser("amy")).toBe("Cost Control");
+    expect(departmentLabelForUser("amy@sanghyang-analytics.local")).toBe("Cost Control");
+    expect(departmentLabelForUser("supomo")).toBe("D'Bar");
+    expect(departmentLabelForUser("vino")).toBe("DBC");
+    expect(departmentLabelForUser("fadli")).toBe("DBC");
+    expect(departmentLabelForUser("farras")).toBe("Developer / IT");
+    expect(departmentLabelForUser("demon")).toBe("Developer / IT");
+    expect(departmentLabelForUser("trian")).toBe("Manajemen Operasional");
+    expect(departmentLabelForUser("awi")).toBe("Manajemen Operasional");
+    expect(departmentLabelForUser("hera")).toBe("Manajemen Operasional");
+    expect(departmentLabelForUser("gm")).toBe("General Manager (GM)");
+    expect(departmentLabelForUser("direksi")).toBe("Direksi");
+    expect(departmentLabelForUser("devita")).toBe("Housekeeping (HK), Laundry & Engineering");
+    expect(departmentLabelForUser("lantita")).toBe("Bistro & Banquet");
+
+    // Setiap akun pada STAFF_ACCESS wajib punya departmentLabel non-kosong
+    for (const [username, access] of STAFF_ACCESS) {
+      expect(access.departmentLabel.trim().length, username).toBeGreaterThan(0);
+      expect(departmentLabelForUser(username), username).toBe(access.departmentLabel);
+    }
+
+    // Prioritas database: nilai di profiles.department mengalahkan bawaan kode, termasuk akun baru di masa depan
+    const dbDepts = { staf_baru: "Purchasing", amy: "Cost Control Senior" };
+    expect(departmentLabelForUser("staf_baru", dbDepts)).toBe("Purchasing");
+    expect(departmentLabelForUser("amy", dbDepts)).toBe("Cost Control Senior");
+    expect(departmentLabelForUser("staf_tanpa_dept", dbDepts)).toBeNull();
+
+    // Fail-closed untuk akun pensiun, email eksternal, UUID, dan kosong
+    for (const bad of ["owner", "kukuh", "someone@gmail.com", "11111111-1111-4111-8111-111111111111", "", null, undefined]) {
+      expect(departmentLabelForUser(bad, dbDepts), String(bad)).toBeNull();
+    }
+
+    // Anti-crash lookup Object.prototype (`constructor`, `__proto__`, `prototype`)
+    for (const protoKey of ["constructor", "__proto__", "prototype", "toString"]) {
+      expect(departmentLabelForUser(protoKey, {}), protoKey).toBeNull();
+      expect(departmentLabelForUser(protoKey, dbDepts), protoKey).toBeNull();
+      expect(formatActorDepartments([protoKey], {}), protoKey).toBe("-");
+    }
+
+    // formatActorDepartments: dedup 1 departemen, gabung lintas departemen, campuran tak dikenal, dan "-" bila kosong
+    expect(formatActorDepartments(["gita", "dian"])).toBe("Main Kitchen");
+    expect(formatActorDepartments(["supomo", "fadli"])).toBe("D'Bar, DBC");
+    expect(formatActorDepartments(["farras", "amy"])).toBe("Developer / IT, Cost Control");
+    expect(formatActorDepartments(["supomo", "staf_tanpa_dept"])).toBe("D'Bar, Belum diatur");
+    expect(formatActorDepartments(["staf_baru"], dbDepts)).toBe("Purchasing");
+    expect(formatActorDepartments(["akun_asing"])).toBe("-");
+    expect(formatActorDepartments([])).toBe("-");
   });
 });

@@ -122,44 +122,57 @@ export interface StaffAccess {
    * (permintaan pemilik 30 Des 2026 khusus `yudi` dan `gita`).
    */
   allOutgoingNotifications?: boolean;
+  /**
+   * Label departemen / peran resmi akun (sinkron 1:1 dengan `public._default_department_label` di migrasi `0143`
+   * dan kolom `public.profiles.department`, diuji otomatis oleh `staff-access-parity.test.ts`).
+   */
+  departmentLabel: string;
 }
 
 /**
  * Satu-satunya sumber hak akses per username. Fungsi `_can_access_data_sheet_store`, `_is_data_sheets_only_user`,
- * `_is_strict_data_sheets_only_user`, `_can_edit_data_sheets`, `_can_access_settings`, dan `_eng_access('create_wo')` di
- * migrasi terbaru (`0120`..`0141`) harus sama persis; `staff-access-parity.test.ts` membandingkan keduanya.
+ * `_is_strict_data_sheets_only_user`, `_can_edit_data_sheets`, `_can_access_settings`, `_default_department_label`,
+ * dan `_eng_access('create_wo')` di migrasi terbaru (`0120`..`0143`) harus sama persis; `staff-access-parity.test.ts`
+ * membandingkan keduanya.
  * Username yang tidak tercantum tetap mendapat perilaku bawaan sebelum peta ini ada (staf biasa, semua gudang, Pengaturan hanya bila role admin).
  */
 export const STAFF_ACCESS: ReadonlyMap<string, StaffAccess> = new Map<string, StaffAccess>([
-  ["farras", { tier: "developer", forecast: true }],
-  ["demon", { tier: "developer" }],
-  ["awi", { tier: "all_in" }],
-  ["trian", { tier: "all_in" }],
-  ["hera", { tier: "all_in" }],
-  ["amy", { tier: "all_in", strictDataSheetsOnly: true }],
-  ["fadil", { tier: "marketing" }],
-  ["farhan", { tier: "engineering", stores: ["eng"] }],
-  ["devita", { tier: "engineering", stores: ["hk", "laundry", "eng"] }],
-  ["gita", { tier: "department", stores: ["kitchen"], allOutgoingNotifications: true }],
-  ["dian", { tier: "department", stores: ["kitchen"] }],
-  ["rahadika", { tier: "department", stores: ["sg_food", "sg_bev"] }],
-  ["ajo", { tier: "department", stores: ["sg_bev"] }],
-  ["ridwan", { tier: "department", stores: ["sg_food"], displayName: "Ridwan Yusuf" }],
-  ["supomo", { tier: "department", stores: ["bar"] }],
-  ["vino", { tier: "department", stores: ["dbc"] }],
-  ["fadli", { tier: "department", stores: ["dbc"] }],
-  ["lantita", { tier: "department", stores: ["bistro", "banquet"] }],
-  ["dewa", { tier: "department", stores: ["bistro", "banquet"] }],
-  ["yudi", { tier: "department", stores: ["main"], allOutgoingNotifications: true }],
-  ["meli", { tier: "department", stores: ["spa"], displayName: "Meli Indriani" }],
-  ["romi", { tier: "department", stores: ["spa"] }],
-  ["andri", { tier: "department", stores: ["security"] }],
-  ["fo", { tier: "department", stores: ["front_office"] }],
-  ["liani", { tier: "department", stores: ["hrd"] }],
-  ["friska", { tier: "department", stores: ["admin"] }],
-  ["fela", { tier: "department", stores: ["sales", "sport", "souvenir"] }],
-  ["gm", { tier: "read_only", displayName: "GM" }],
-  ["direksi", { tier: "read_only", displayName: "Direksi", dashboardOnly: true }],
+  ["farras", { tier: "developer", forecast: true, departmentLabel: "Developer / IT" }],
+  ["demon", { tier: "developer", departmentLabel: "Developer / IT" }],
+  ["awi", { tier: "all_in", departmentLabel: "Manajemen Operasional" }],
+  ["trian", { tier: "all_in", departmentLabel: "Manajemen Operasional" }],
+  ["hera", { tier: "all_in", departmentLabel: "Manajemen Operasional" }],
+  ["amy", { tier: "all_in", strictDataSheetsOnly: true, departmentLabel: "Cost Control" }],
+  ["fadil", { tier: "marketing", departmentLabel: "Marketing" }],
+  ["farhan", { tier: "engineering", stores: ["eng"], departmentLabel: "Engineering" }],
+  [
+    "devita",
+    {
+      tier: "engineering",
+      stores: ["hk", "laundry", "eng"],
+      departmentLabel: "Housekeeping (HK), Laundry & Engineering",
+    },
+  ],
+  ["gita", { tier: "department", stores: ["kitchen"], allOutgoingNotifications: true, departmentLabel: "Main Kitchen" }],
+  ["dian", { tier: "department", stores: ["kitchen"], departmentLabel: "Main Kitchen" }],
+  ["rahadika", { tier: "department", stores: ["sg_food", "sg_bev"], departmentLabel: "Sunset Grill" }],
+  ["ajo", { tier: "department", stores: ["sg_bev"], departmentLabel: "Sunset Grill" }],
+  ["ridwan", { tier: "department", stores: ["sg_food"], displayName: "Ridwan Yusuf", departmentLabel: "Sunset Grill" }],
+  ["supomo", { tier: "department", stores: ["bar"], departmentLabel: "D'Bar" }],
+  ["vino", { tier: "department", stores: ["dbc"], departmentLabel: "DBC" }],
+  ["fadli", { tier: "department", stores: ["dbc"], departmentLabel: "DBC" }],
+  ["lantita", { tier: "department", stores: ["bistro", "banquet"], departmentLabel: "Bistro & Banquet" }],
+  ["dewa", { tier: "department", stores: ["bistro", "banquet"], departmentLabel: "Bistro & Banquet" }],
+  ["yudi", { tier: "department", stores: ["main"], allOutgoingNotifications: true, departmentLabel: "Main Store" }],
+  ["meli", { tier: "department", stores: ["spa"], displayName: "Meli Indriani", departmentLabel: "SPA" }],
+  ["romi", { tier: "department", stores: ["spa"], departmentLabel: "SPA" }],
+  ["andri", { tier: "department", stores: ["security"], departmentLabel: "Security" }],
+  ["fo", { tier: "department", stores: ["front_office"], departmentLabel: "Front Office" }],
+  ["liani", { tier: "department", stores: ["hrd"], departmentLabel: "HRD" }],
+  ["friska", { tier: "department", stores: ["admin"], departmentLabel: "Admin & General" }],
+  ["fela", { tier: "department", stores: ["sales", "sport", "souvenir"], departmentLabel: "Sales, Sport & Souvenir" }],
+  ["gm", { tier: "read_only", displayName: "GM", departmentLabel: "General Manager (GM)" }],
+  ["direksi", { tier: "read_only", displayName: "Direksi", dashboardOnly: true, departmentLabel: "Direksi" }],
 ]);
 
 const SIMPLE_VIEW_TIERS: ReadonlySet<StaffAccessTier> = new Set(["engineering", "department"]);
@@ -361,6 +374,52 @@ export function outgoingNotificationStoresForUser(
 export function formatDisplayUsername(username: string): string {
   const key = username.trim().toLowerCase();
   return STAFF_ACCESS.get(key)?.displayName ?? username;
+}
+
+/**
+ * Mengembalikan label departemen / peran resmi untuk satu akun (basis data `profiles.department` diprioritaskan
+ * lebih dulu agar akun baru atau perubahan departemen di DB langsung terbaca tanpa deploy ulang; jatuh ke peta
+ * kanonik `STAFF_ACCESS.departmentLabel` bila kolom DB belum terisi atau migrasi 0143 belum terpasang).
+ */
+export function departmentLabelForUser(
+  identifier: string | null | undefined,
+  dbDepartments?: Readonly<Record<string, string>> | null,
+): string | null {
+  const key = normalizeCapabilityUsername(identifier);
+  if (isInvalidOrRetiredUsername(key)) return null;
+  const rawFromDb =
+    dbDepartments && Object.hasOwn(dbDepartments, key) ? dbDepartments[key] : undefined;
+  const fromDb = typeof rawFromDb === "string" ? rawFromDb.trim() : "";
+  if (fromDb) return fromDb;
+  return STAFF_ACCESS.get(key)?.departmentLabel ?? null;
+}
+
+/**
+ * Menggabungkan label departemen / peran resmi dari daftar penginput (`actorUsernames`) secara unik dan terurut
+ * (mis. `["gita", "dian"]` -> `"Main Kitchen"`, `["fadli", "supomo"]` -> `"DBC, D'Bar"`, tak dikenal -> `"-"`).
+ */
+export function formatActorDepartments(
+  actorUsernames: readonly string[],
+  dbDepartments?: Readonly<Record<string, string>> | null,
+): string {
+  const seen = new Set<string>();
+  const labels: string[] = [];
+  let hasUnknownNamedActor = false;
+  for (const raw of actorUsernames) {
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    const label = departmentLabelForUser(trimmed, dbDepartments);
+    if (!label) {
+      hasUnknownNamedActor = true;
+      continue;
+    }
+    if (seen.has(label)) continue;
+    seen.add(label);
+    labels.push(label);
+  }
+  if (labels.length === 0) return "-";
+  if (hasUnknownNamedActor) labels.push("Belum diatur");
+  return labels.join(", ");
 }
 
 // "/engineering" and its print pages: Engineering accounts such as Devita open WO/RAB there; the page itself checks

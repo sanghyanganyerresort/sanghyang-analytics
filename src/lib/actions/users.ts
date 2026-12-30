@@ -8,6 +8,7 @@ import { assertValidPasswordEscrowConfig, upsertUserPasswordEscrow } from "@/lib
 import { currentUser } from "@/lib/auth/role";
 import { emailToUsername, isAppAccount, isReservedUsername, usernameToEmail } from "@/lib/auth/username";
 import { LOGIN_USERS_TAG } from "@/lib/auth/login-users";
+import { CACHE_TAGS } from "@/lib/cache/tags";
 
 export type UserActionState = { error?: string; ok?: string } | undefined;
 
@@ -104,12 +105,14 @@ export async function createUser(_prev: UserActionState, formData: FormData): Pr
       console.error("Create user escrow save failed", { userId: created.user.id, username, error: msg });
       revalidatePath("/pengaturan");
       revalidateTag(LOGIN_USERS_TAG, { expire: 0 });
+      if (me.propertyId) revalidateTag(CACHE_TAGS.userProfiles(me.propertyId), { expire: 0 });
       return { error: `User "${username}" dibuat, tetapi arsip sandi terenkripsi gagal disimpan: ${msg}` };
     }
   }
 
   revalidatePath("/pengaturan");
   revalidateTag(LOGIN_USERS_TAG, { expire: 0 });
+  if (me.propertyId) revalidateTag(CACHE_TAGS.userProfiles(me.propertyId), { expire: 0 });
   return { ok: `User "${username}" dibuat. Profil dan property-nya menyusul otomatis.` };
 }
 
@@ -267,5 +270,6 @@ export async function setUserActive(_prev: UserActionState, formData: FormData):
 
   revalidatePath("/pengaturan");
   revalidateTag(LOGIN_USERS_TAG, { expire: 0 });
+  if (me.propertyId) revalidateTag(CACHE_TAGS.userProfiles(me.propertyId), { expire: 0 });
   return { ok: activate ? "User diaktifkan kembali." : "User dinonaktifkan dan tidak bisa login lagi." };
 }

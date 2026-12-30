@@ -354,4 +354,37 @@ describe("STAFF_ACCESS sama dengan definisi terakhir di supabase/migrations", ()
     expect(sql0141).toContain("to_regclass('auth.sessions')");
     expect(sql0141).toContain("to_regclass('auth.refresh_tokens')");
   });
+
+  it("menyamakan departmentLabel setiap akun STAFF_ACCESS dengan _default_department_label dan membatasi RPC departemen ke service_role (0143)", () => {
+    const sql0143 = readFileSync(join(MIGRATION_DIR, "0143_profiles_department_label.sql"), "utf8");
+    const body = functionBody("_default_department_label");
+    const sqlDepartments = new Map<string, string>();
+    for (const m of body.matchAll(/when '([^']+)' then return '((?:''|[^'])*)';/g)) {
+      const user = m[1];
+      const dept = m[2].replace(/''/g, "'");
+      expect(sqlDepartments.has(user), `akun ganda di _default_department_label: ${user}`).toBe(false);
+      sqlDepartments.set(user, dept);
+    }
+
+    expect(sorted(sqlDepartments.keys())).toEqual(sorted(STAFF_ACCESS.keys()));
+    for (const [username, access] of STAFF_ACCESS) {
+      expect(sqlDepartments.get(username), username).toBe(access.departmentLabel);
+    }
+    expect(sqlDepartments.get("amy")).toBe("Cost Control");
+    expect(sqlDepartments.get("supomo")).toBe("D'Bar");
+    expect(sqlDepartments.get("vino")).toBe("DBC");
+    expect(sqlDepartments.get("fadli")).toBe("DBC");
+
+    expect(sql0143).toMatch(
+      /revoke all on function public\.list_property_user_departments\(uuid\) from public, anon, authenticated;/i,
+    );
+    expect(sql0143).toMatch(
+      /grant execute on function public\.list_property_user_departments\(uuid\) to service_role;/i,
+    );
+    expect(sql0143).toMatch(
+      /revoke all on function public\._protect_profile_privileged_columns\(\) from public, anon, authenticated;/i,
+    );
+    expect(sql0143).toContain("demon@sanghyang-analytics.local");
+    expect(sql0143).toContain("trg_protect_profile_privileged_columns");
+  });
 });

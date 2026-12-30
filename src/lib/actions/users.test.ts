@@ -231,6 +231,7 @@ describe("users server actions: changeOwnPassword, anti-duplikat createUser, & e
       plaintext: "Password123",
       updatedBy: "farras",
     });
+    expect(mocks.revalidateTag).toHaveBeenCalledWith("users:profiles:prop-1", { expire: 0 });
   });
 
   it("resetPassword admin juga menyimpan sandi terbaru ke password escrow", async () => {

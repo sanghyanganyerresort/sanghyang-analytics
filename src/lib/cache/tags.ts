@@ -20,6 +20,7 @@ export const CACHE_TAGS = {
   settingsBudgets: (propertyId: string) => `settings:budgets:${propertyId}`,
   settingsRooms: (propertyId: string) => `settings:rooms:${propertyId}`,
   settingsMenuRules: (propertyId: string) => `settings:menu-rules:${propertyId}`,
+  userProfiles: (propertyId: string) => `users:profiles:${propertyId}`,
   socialPromos: (propertyId: string) => `marketing:social-promos:${propertyId}`,
   whatsappChats: (propertyId: string) => `marketing:wa-chats:${propertyId}`,
   waBookings: (propertyId: string) => `marketing:wa-bookings:${propertyId}`,

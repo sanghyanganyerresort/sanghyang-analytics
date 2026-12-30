@@ -1,5 +1,7 @@
 import "server-only";
 
+import { formatActorDepartments } from "@/lib/auth/capabilities";
+import { getPropertyUserDepartments } from "@/lib/auth/user-departments";
 import { db } from "@/lib/db";
 import {
   daysBetween,
@@ -163,6 +165,8 @@ export interface GmOutgoingDiscrepancy {
   docNos: string[];
   actorUsernames: string[];
   actorLabel: string;
+  /** Label departemen / peran resmi penginput (diambil dari `profiles.department` di DB dengan cadangan `STAFF_ACCESS`). */
+  departmentLabel: string;
   summarySentence: string;
 }
 
@@ -595,12 +599,16 @@ export function summarizeInventoryAuditAlerts(alerts: readonly VhpInventoryAudit
 }
 
 /** Mengubah Outgoing manual yang belum masuk VHP menjadi baris siap baca tanpa kategori terbalik "Hanya di VHP" (ADR-015 §3.2). */
-export function mapOutgoingDiscrepancies(rows: readonly OutgoingDay1To8Discrepancy[]): GmOutgoingDiscrepancy[] {
+export function mapOutgoingDiscrepancies(
+  rows: readonly OutgoingDay1To8Discrepancy[],
+  dbDepartments?: Readonly<Record<string, string>> | null,
+): GmOutgoingDiscrepancy[] {
   return rows
     .filter((d) => d.kind !== "only_vhp")
     .map((d) => {
       const actorUsernames = [...(d.actorUsernames ?? [])];
       const actorLabel = formatOutgoingActorNames(actorUsernames);
+      const actorDepartmentLabel = formatActorDepartments(actorUsernames, dbDepartments);
       return {
         key: d.key,
         transferDate: d.transferDate,
@@ -619,6 +627,7 @@ export function mapOutgoingDiscrepancies(rows: readonly OutgoingDay1To8Discrepan
         docNos: d.docNos,
         actorUsernames,
         actorLabel,
+        departmentLabel: actorDepartmentLabel,
         summarySentence: formatOutgoingMissingVhpSentence(d),
       };
     });
@@ -1620,6 +1629,7 @@ export async function loadGmDailyMonitorData(
     posAuditResult,
     inventoryAlertsResult,
     outgoingDiscrepanciesRaw,
+    userDepartments,
     dmlSheetsAll,
     dmlWebMeta,
     negativeStockResult,
@@ -1659,6 +1669,7 @@ export async function loadGmDailyMonitorData(
       getOutgoingDay1To8DiscrepanciesForProperty(propertyId, todayIso, TRANSFER_DESTINATION_STORES),
       [],
     ),
+    capture("Daftar departemen user", getPropertyUserDepartments(propertyId), {}),
     capture("Daftar lembar DML", getDmlSheets(propertyId), []),
     capture("Metadata lembar DML", getDmlWebMeta(propertyId), {
       schemaReady: false,
@@ -1707,7 +1718,7 @@ export async function loadGmDailyMonitorData(
   const { obsoleteIngredients, tempCodeItems } = summarizeInventoryAuditAlerts(
     inventoryAlertsResult.alerts,
   );
-  const outgoingDiscrepancies = mapOutgoingDiscrepancies(outgoingDiscrepanciesRaw);
+  const outgoingDiscrepancies = mapOutgoingDiscrepancies(outgoingDiscrepanciesRaw, userDepartments);
 
   const pakTrian: GmPakTrianSection = {
     missingRecipeCount: missingMenus.length,

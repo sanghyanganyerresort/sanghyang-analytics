@@ -1967,3 +1967,56 @@ Atas permintaan pemilik untuk menyediakan akun `GM` (`gm@sanghyang-analytics.loc
 ### 4. Rencana Rollback (Hanya Atas Keputusan Pemilik)
 - **Rollback `0141`**: bila diperlukan, kembalikan `auth.users.email` dan `auth.identities.identity_data->>'email'` untuk UUID `4a13c4ef-e815-461a-a57f-dc7e2f446a80` ke `'owner@sanghyang-analytics.local'`, kembalikan `user_password_escrow.username` ke `'owner'`, pulihkan definisi `0120`/`0140` untuk `_is_dashboard_only_user`, `_is_readonly_user`, dan `_can_access_settings`, lalu hapus baris `0141_remove_owner_account_migrate_to_direksi` dari `supabase_migrations.schema_migrations`.
 - **Rollback `0142`**: `DROP FUNCTION IF EXISTS public.open_web_stock_months_batch(text[], date);`, kembalikan `_can_access_data_sheet_store` ke `0137`, `recalc_web_stock_month` ke `0126`, `upsert_web_stock_item` ke `0114`, PK `vhp_report_gl_vouchers` ke `(property_id, jnr)` (hanya bila belum ada `jnr` ganda lintas tahun), lalu hapus baris `0142_year_rollover_voucher_pk_and_stock_guards` dari `supabase_migrations.schema_migrations` diikuti `NOTIFY pgrst, 'reload schema';`.
+
+---
+
+## Rollout 30 Desember 2026: Kolom Departemen Resmi Profil & Ekspor Excel Outgoing Pantauan Harian (`0143`)
+
+### 1. Ringkasan Perubahan
+- **Migrasi baru (aditif, tanpa waktu henti):** `supabase/migrations/0143_profiles_department_label.sql`
+  - Menambahkan kolom nullable `department text` pada `public.profiles` disertai constraint panjang (`NOT VALID` -> `VALIDATE CONSTRAINT`, `lock_timeout = '5s'`).
+  - Menambahkan fungsi `public._default_department_label(p_username text)` yang sinkron 1:1 dengan `STAFF_ACCESS.departmentLabel` (termasuk **`amy` = `'Cost Control'`**, `supomo` = `'D''Bar'`, `vino`/`fadli` = `'DBC'`, `farras`/`demon` = `'Developer / IT'`, `awi`/`trian`/`hera` = `'Manajemen Operasional'`).
+  - Mengisi ulang (`backfill`) secara idempoten seluruh baris `public.profiles` yang `department`-nya masih kosong dan memperbarui trigger `public.handle_new_auth_user()` agar akun baru otomatis terisi departemen bawaan.
+  - Memasang trigger `trg_protect_profile_privileged_columns` pada `public.profiles` agar sesi `authenticated`/`anon` tidak dapat mengubah kolom `role`, `active`, `property_id`, maupun `department`.
+  - Menambahkan RPC baca-saja `public.list_property_user_departments(p_property_id uuid)` khusus `service_role` (`REVOKE ALL FROM public, anon, authenticated`) agar server aplikasi membaca departemen dari database tanpa melonggarkan RLS `profiles_select_self`.
+- **Kompatibilitas sebelum migrasi:** Kode aplikasi di Vercel tetap berjalan aman sebelum `0143` dieksekusi di produksi (memakai peta kanonik `STAFF_ACCESS.departmentLabel` dengan `amy = 'Cost Control'`), lalu otomatis memakai nilai database begitu `0143` diterapkan.
+
+### 2. Urutan Eksekusi di Supabase Produksi (`fckrcmjcnfzqmyhdstwm`)
+1. Terapkan `supabase/migrations/0143_profiles_department_label.sql` melalui `apply_migration` (atau satu blok transaksi tunggal `BEGIN; ... COMMIT;` agar `set local lock_timeout = '5s'` aktif penuh dan tercatat otomatis di `supabase_migrations.schema_migrations`).
+2. Verifikasi hasil baca-saja:
+   ```sql
+   SELECT
+     public._canonical_app_username(u.email) AS username,
+     p.department
+   FROM public.profiles p
+   JOIN auth.users u ON u.id = p.id
+   WHERE public._canonical_app_username(u.email) IS NOT NULL
+   ORDER BY username;
+   -- Harapan: amy = 'Cost Control', supomo = 'D''Bar', vino = 'DBC', fadli = 'DBC',
+   -- farras = 'Developer / IT', trian/awi/hera = 'Manajemen Operasional', dst.
+
+   SELECT proname, proconfig
+   FROM pg_proc
+   WHERE pronamespace = 'public'::regnamespace
+     AND proname IN (
+       '_canonical_app_username',
+       '_default_department_label',
+       'handle_new_auth_user',
+       '_protect_profile_privileged_columns',
+       'list_property_user_departments'
+     )
+   ORDER BY proname;
+   -- Harapan: seluruh 5 fungsi memiliki search_path=""
+
+   SELECT
+     has_function_privilege('anon', 'public.list_property_user_departments(uuid)', 'EXECUTE') AS anon_exec,
+     has_function_privilege('authenticated', 'public.list_property_user_departments(uuid)', 'EXECUTE') AS auth_exec,
+     has_function_privilege('service_role', 'public.list_property_user_departments(uuid)', 'EXECUTE') AS svc_exec;
+   -- Harapan: false, false, true
+   ```
+
+### 3. Rencana Rollback (Hanya Atas Keputusan Pemilik)
+- `DROP FUNCTION IF EXISTS public.list_property_user_departments(uuid);`
+- `DROP TRIGGER IF EXISTS trg_protect_profile_privileged_columns ON public.profiles;`
+- `DROP FUNCTION IF EXISTS public._protect_profile_privileged_columns();`
+- Kembalikan `public.handle_new_auth_user()` ke definisi `0000_core_foundation.sql`, hapus `public._default_department_label(text)` dan `public._canonical_app_username(text)`, lalu (opsional, setelah seluruh aplikasi berhenti membacanya) `ALTER TABLE public.profiles DROP COLUMN IF EXISTS department;` dan hapus entri `0143_profiles_department_label` dari `supabase_migrations.schema_migrations` diikuti `NOTIFY pgrst, 'reload schema';`.

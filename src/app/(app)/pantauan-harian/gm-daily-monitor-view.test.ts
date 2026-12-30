@@ -91,6 +91,7 @@ function makeMonitorData(overrides: Partial<GmDailyMonitorData> = {}): GmDailyMo
           docNos: [],
           actorUsernames: ["fadli"],
           actorLabel: "Fadli",
+          departmentLabel: "DBC",
           summarySentence: "Fadli melakukan Outgoing manual DBC -> d'Bar Store · Tequilla Jose Cuervo (1 Btl) pada 15/12/2026, tetapi belum diinput di VHP.",
         },
       ],
@@ -156,14 +157,18 @@ describe("GmDailyMonitorView (/pantauan-harian)", () => {
     expect(html).toContain("Bahan Resep Kode Lama (1)");
     expect(html).toContain("Barang berkode sementara: 1 barang");
     expect(html).toContain("Outgoing Manual Belum Masuk VHP (1)");
+    expect(html).toContain("Ekspor Excel (.xlsx)");
     expect(html).toContain("Tequilla Jose Cuervo");
     expect(html).toContain("1 Outgoing belum masuk VHP");
+
+    // Tombol Ekspor Excel (.xlsx) hanya muncul tepat 1 kali (khusus bagian Outgoing Manual Belum Masuk VHP)
+    expect(html.match(/<button[^>]*>.*?Ekspor Excel \(\.xlsx\)<\/button>/g)?.length).toBe(1);
 
     // Badge tab Ke Pak Trian (VHP) = totalCogsIssues (4) + outgoingDiscrepancies (1) = 5
     expect(html).toMatch(/Ke Pak Trian \(VHP\)<\/span><span[^>]*>5<\/span>/);
   });
 
-  it("menampilkan status tenang khusus Outgoing Manual saat 0 selisih Outgoing", () => {
+  it("menampilkan status tenang khusus Outgoing Manual saat 0 selisih Outgoing dan menonaktifkan tombol ekspor", () => {
     const base = makeMonitorData();
     const html = renderToStaticMarkup(
       React.createElement(GmDailyMonitorView, {
@@ -181,13 +186,42 @@ describe("GmDailyMonitorView (/pantauan-harian)", () => {
     expect(html).not.toContain("Selisih Audit Stok");
     expect(html).toContain("Outgoing Manual Belum Masuk VHP (0)");
     expect(html).toContain("Semua Outgoing manual bulan berjalan sudah masuk di VHP.");
+    expect(html).toMatch(/<button[^>]*disabled=""[^>]*>.*?Ekspor Excel \(\.xlsx\)<\/button>/);
     expect(html).toMatch(/Ke Pak Trian \(VHP\)<\/span><span[^>]*>4<\/span>/);
   });
 
-  it("memberikan akses seragam bagi semua akun pemantau Pantauan Harian (gm, demon, farras, trian, awi, hera) dan menolak akun yang dihapus", () => {
+  it("menampilkan petunjuk ekspor seluruh baris saat transaksi melebihi 25 baris layar", () => {
+    const base = makeMonitorData();
+    const many = Array.from({ length: 75 }, (_, i) => ({
+      ...base.pakTrian.outgoingDiscrepancies[0],
+      key: `out-${i + 1}`,
+      itemName: `Barang ${i + 1}`,
+    }));
+    const html = renderToStaticMarkup(
+      React.createElement(GmDailyMonitorView, {
+        data: {
+          ...base,
+          pakTrian: {
+            ...base.pakTrian,
+            vhpDiffCount: 75,
+            outgoingDiscrepancies: many,
+          },
+        },
+      }),
+    );
+
+    expect(html).toContain("Outgoing Manual Belum Masuk VHP (75)");
+    expect(html).toContain("Menampilkan 25 teratas dari 75 Outgoing manual. Klik Ekspor Excel (.xlsx) untuk mengunduh seluruh 75 baris.");
+  });
+
+  it("memberikan akses seragam bagi semua akun pemantau Pantauan Harian (gm, demon, farras, trian, awi, hera, serta akun baru berizin) dan menolak akun yang dihapus/terbatas", () => {
     for (const user of ["gm", "demon", "farras", "trian", "awi", "hera"]) {
       expect(canViewDailyMonitor(user), user).toBe(true);
     }
+    // Akun baru yang tidak dibatasi ke departemen tertentu (mis. akun all_in/read_only masa depan) juga otomatis mendapat akses
+    expect(canViewDailyMonitor("pemantau_baru", { READ_ONLY_USERNAMES: "gm,direksi,pemantau_baru" })).toBe(true);
     expect(canViewDailyMonitor("kukuh")).toBe(false);
+    expect(canViewDailyMonitor("amy")).toBe(false);
+    expect(canViewDailyMonitor("direksi")).toBe(false);
   });
 });

@@ -13,6 +13,7 @@ import {
   ClipboardList,
   Clock,
   Copy,
+  Download,
   ExternalLink,
   FileSpreadsheet,
   MessageSquare,
@@ -28,8 +29,13 @@ import {
   MY_MATERIAL_REQUESTS_HREF,
   MY_WORK_ORDERS_HREF,
 } from "@/lib/engineering/model";
+import { buildClientXlsxBytes, downloadClientXlsx } from "@/lib/export/client-xlsx";
 import { formatDateID, formatDateTimeWIB } from "@/lib/format-date";
 import type { GmDailyMonitorData } from "@/lib/gm/daily-monitor";
+import {
+  buildPantauanOutgoingXlsxFilename,
+  buildPantauanOutgoingXlsxSheet,
+} from "@/lib/gm/outgoing-export";
 import { cn } from "@/lib/utils";
 
 type ActionTabId = "pak-trian" | "purchasing" | "departments";
@@ -71,6 +77,7 @@ export function GmDailyMonitorView({ data }: { data: GmDailyMonitorData }) {
   const [dmlOutletFilter, setDmlOutletFilter] = useState<string>("all");
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [copyError, setCopyError] = useState<string | null>(null);
+  const [outgoingExportError, setOutgoingExportError] = useState<string | null>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const actionListRef = useRef<HTMLElement | null>(null);
   const woSectionRef = useRef<HTMLDivElement | null>(null);
@@ -128,6 +135,18 @@ export function GmDailyMonitorView({ data }: { data: GmDailyMonitorData }) {
         node?.scrollIntoView({ behavior, block: "start" });
       });
     });
+  };
+
+  const handleExportOutgoingXlsx = () => {
+    setOutgoingExportError(null);
+    if (data.pakTrian.outgoingDiscrepancies.length === 0) return;
+    try {
+      const sheet = buildPantauanOutgoingXlsxSheet(data.pakTrian.outgoingDiscrepancies);
+      const filename = buildPantauanOutgoingXlsxFilename(data.todayIso);
+      downloadClientXlsx(buildClientXlsxBytes(sheet), filename);
+    } catch {
+      setOutgoingExportError("Gagal menyiapkan file Excel (.xlsx). Coba ulangi klik tombol ekspor.");
+    }
   };
 
   const handleCopyWa = async () => {
@@ -611,14 +630,36 @@ export function GmDailyMonitorView({ data }: { data: GmDailyMonitorData }) {
 
             {/* 1C: Outgoing Manual Belum Masuk VHP */}
             <div className="space-y-3 border-t border-cream-200 pt-5">
-              <div>
-                <h2 className="text-lg font-bold text-navy-900">
-                  {`Outgoing Manual Belum Masuk VHP (${data.pakTrian.outgoingDiscrepancies.length})`}
-                </h2>
-                <p className="text-sm text-navy-600">
-                  Outgoing manual bulan berjalan di Daily Inventory yang belum diinput atau jumlahnya berbeda di VHP.
-                </p>
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div>
+                  <h2 className="text-lg font-bold text-navy-900">
+                    {`Outgoing Manual Belum Masuk VHP (${data.pakTrian.outgoingDiscrepancies.length})`}
+                  </h2>
+                  <p className="text-sm text-navy-600">
+                    Outgoing manual bulan berjalan di Daily Inventory yang belum diinput atau jumlahnya berbeda di VHP.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleExportOutgoingXlsx}
+                  disabled={data.pakTrian.outgoingDiscrepancies.length === 0}
+                  aria-label={`Ekspor Excel (.xlsx) Outgoing Manual Belum Masuk VHP (${data.pakTrian.outgoingDiscrepancies.length} transaksi)`}
+                  title={
+                    data.pakTrian.outgoingDiscrepancies.length > 0
+                      ? `Unduh seluruh ${data.pakTrian.outgoingDiscrepancies.length} transaksi Outgoing manual belum masuk VHP ke Excel (.xlsx) beserta kolom Departemen`
+                      : "Tidak ada transaksi untuk diekspor"
+                  }
+                  className="inline-flex min-h-10 shrink-0 items-center gap-1.5 rounded-xl border border-emerald-700 bg-emerald-700 px-3.5 py-1.5 text-xs font-bold text-white shadow-sm transition hover:bg-emerald-800 focus:outline-none focus:ring-2 focus:ring-emerald-600 focus:ring-offset-1 disabled:cursor-not-allowed disabled:border-slate-200 disabled:bg-slate-100 disabled:text-slate-400"
+                >
+                  <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                  Ekspor Excel (.xlsx)
+                </button>
               </div>
+              {outgoingExportError && (
+                <p role="alert" className="rounded-xl bg-ember-50 px-3.5 py-2 text-sm font-medium text-ember-700">
+                  {outgoingExportError}
+                </p>
+              )}
 
               {data.pakTrian.outgoingDiscrepancies.length === 0 ? (
                 <CalmEmpty text="Semua Outgoing manual bulan berjalan sudah masuk di VHP." />
@@ -663,7 +704,7 @@ export function GmDailyMonitorView({ data }: { data: GmDailyMonitorData }) {
                   </div>
                   {data.pakTrian.outgoingDiscrepancies.length > MAX_DISPLAY_STOCK_DIFF && (
                     <p className="text-sm text-navy-600">
-                      {`Menampilkan ${MAX_DISPLAY_STOCK_DIFF} teratas dari ${data.pakTrian.outgoingDiscrepancies.length} Outgoing manual.`}
+                      {`Menampilkan ${MAX_DISPLAY_STOCK_DIFF} teratas dari ${data.pakTrian.outgoingDiscrepancies.length} Outgoing manual. Klik Ekspor Excel (.xlsx) untuk mengunduh seluruh ${data.pakTrian.outgoingDiscrepancies.length} baris.`}
                     </p>
                   )}
                 </div>

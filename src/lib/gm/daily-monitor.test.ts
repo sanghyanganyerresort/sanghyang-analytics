@@ -16,9 +16,19 @@ const mockState = vi.hoisted(() => ({
   mrMissingDeptCol: false,
   guestReviews: [] as object[],
   guestReviewsThrow: false,
+  userDepartments: {} as Record<string, string>,
+  userDepartmentsThrow: false,
 }));
 
 vi.mock("server-only", () => ({}));
+vi.mock("@/lib/auth/user-departments", () => ({
+  getPropertyUserDepartments: async () => {
+    if (mockState.userDepartmentsThrow) {
+      throw new Error("Daftar departemen user gagal dibaca: connection timeout");
+    }
+    return mockState.userDepartments;
+  },
+}));
 vi.mock("@/lib/db", () => ({
   db: {
     competitorReview: {
@@ -1011,11 +1021,45 @@ describe("loadGmDailyMonitorData (end-to-end agregasi paralel, fallback 42703, &
         docNos: [],
         actorUsernames: ["fadli"],
       },
-    ]);
-    expect(mapped).toHaveLength(1);
+      {
+        key: "k-amy",
+        transferDate: "2026-12-16",
+        fromStore: "main",
+        toStore: "kitchen",
+        itemCode: "1103018",
+        itemName: "Jeruk Lemon",
+        unit: "Kg",
+        manualQty: 2,
+        vhpQty: 0,
+        diffQty: 2,
+        kind: "only_manual",
+        docNos: [],
+        actorUsernames: ["amy"],
+      },
+      {
+        key: "k-new-db",
+        transferDate: "2026-12-17",
+        fromStore: "bar",
+        toStore: "dbc",
+        itemCode: "2201001",
+        itemName: "Beer Bintang",
+        unit: "Can",
+        manualQty: 5,
+        vhpQty: 0,
+        diffQty: 5,
+        kind: "only_manual",
+        docNos: [],
+        actorUsernames: ["staf_baru"],
+      },
+    ], { staf_baru: "Cost Control Shift 2" });
+    expect(mapped).toHaveLength(3);
     expect(mapped[0].actorLabel).toBe("Fadli");
+    expect(mapped[0].departmentLabel).toBe("DBC");
     expect(mapped[0].summarySentence).toContain("Fadli melakukan Outgoing manual DBC -> Bar");
     expect(mapped[0].summarySentence).toContain("belum diinput di VHP");
+    expect(mapped[1].actorLabel).toBe("Amy");
+    expect(mapped[1].departmentLabel).toBe("Cost Control");
+    expect(mapped[2].departmentLabel).toBe("Cost Control Shift 2");
 
     const auditSummary = summarizeInventoryAuditAlerts([
       makeAlert({ id: "a-stock", item_code: "2201010", item_name: "Chivas 12", details: { outlets: ["DBC"], is_fresh_dml: false } }),
@@ -1026,5 +1070,61 @@ describe("loadGmDailyMonitorData (end-to-end agregasi paralel, fallback 42703, &
       makeAlert({ id: "a-xxx", item_code: "1104099", item_name: "xxx Sayur Lama", details: { outlets: ["D'Bistro"], subgroup_no: 104, is_fresh_dml: true } }),
     ]);
     expect(auditSummary.obsoleteIngredients.map((i) => i.itemCode)).toEqual(["2201010", "1104099"]);
+  });
+
+  it("loadGmDailyMonitorData memakai departemen DB dari getPropertyUserDepartments dan tetap berjalan aman dengan peringatan bila RPC gagal sementara", async () => {
+    mockState.outgoingDiscrepancies = [
+      {
+        key: "k-custom",
+        transferDate: "2026-12-20",
+        fromStore: "bar",
+        toStore: "dbc",
+        itemCode: "2201001",
+        itemName: "Beer Bintang",
+        unit: "Can",
+        manualQty: 5,
+        vhpQty: 0,
+        diffQty: 5,
+        kind: "only_manual",
+        docNos: [],
+        actorUsernames: ["staf_baru"],
+      },
+      {
+        key: "k-amy",
+        transferDate: "2026-12-20",
+        fromStore: "main",
+        toStore: "kitchen",
+        itemCode: "1103018",
+        itemName: "Jeruk Lemon",
+        unit: "Kg",
+        manualQty: 1,
+        vhpQty: 0,
+        diffQty: 1,
+        kind: "only_manual",
+        docNos: [],
+        actorUsernames: ["amy"],
+      },
+    ];
+    mockState.userDepartments = { staf_baru: "Purchasing Shift 1" };
+    mockState.userDepartmentsThrow = false;
+
+    const okData = await loadGmDailyMonitorData("prop-1", "2026-12-30");
+    expect(okData.pakTrian.outgoingDiscrepancies[0].departmentLabel).toBe("Purchasing Shift 1");
+    expect(okData.pakTrian.outgoingDiscrepancies[1].departmentLabel).toBe("Cost Control");
+    expect(okData.warnings).not.toContain("Daftar departemen user belum berhasil dimuat.");
+
+    // Saat RPC departemen gagal sementara -> halaman tetap jalan dengan cadangan STAFF_ACCESS + peringatan terbuka
+    mockState.userDepartmentsThrow = true;
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      const degradedData = await loadGmDailyMonitorData("prop-1", "2026-12-30");
+      expect(degradedData.pakTrian.outgoingDiscrepancies[0].departmentLabel).toBe("-");
+      expect(degradedData.pakTrian.outgoingDiscrepancies[1].departmentLabel).toBe("Cost Control");
+      expect(degradedData.warnings).toContain("Daftar departemen user belum berhasil dimuat.");
+    } finally {
+      errSpy.mockRestore();
+      mockState.userDepartmentsThrow = false;
+      mockState.userDepartments = {};
+    }
   });
 });
