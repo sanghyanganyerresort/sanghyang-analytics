@@ -1,6 +1,11 @@
 import { redirect } from "next/navigation";
 import { AlertTriangle, CheckCircle2, CircleDashed, XCircle } from "lucide-react";
-import { canPullDataSheets, canTriggerUnifiedSync, getUserCapabilities } from "@/lib/auth/capabilities";
+import {
+  canPullDataSheets,
+  canTriggerUnifiedSync,
+  getUserCapabilities,
+  outgoingNotificationStoresForUser,
+} from "@/lib/auth/capabilities";
 import { currentUser } from "@/lib/auth/role";
 import { isSupabaseConfigured } from "@/lib/config";
 import { SetupNeeded } from "@/components/setup-needed";
@@ -322,6 +327,9 @@ export default async function DataSheetsPage({
   const dataSheetsOnly = caps.dataSheetsOnly;
   const allowedStoreDefs = STORE_TABS.filter((t) => allowedTabs.has(t.store));
   const allowedWebStores: WebStockStore[] = [...allowedTabs].filter((t): t is WebStockStore => isWebStockStore(t));
+  // Khusus lonceng notifikasi Outgoing manual: yudi & gita memantau seluruh departemen seperti amy,
+  // tanpa memperluas allowedTabs / allowedWebStores untuk tab gudang, DML, CHECK COGS, atau Master Barang.
+  const outgoingNotificationStores: readonly WebStockStore[] = outgoingNotificationStoresForUser(me.username);
   // Tabel Selisih dengan VHP dihapus atas keputusan pemilik (13 Des 2026); CHECK COGS fokus audit COGS/kode sementara (non-dataSheetsOnly).
   const allowCheckCogs = !dataSheetsOnly;
   // Fitur khusus pemakaian bahan manual Breakfast FIT & Banquet terbuka untuk akun F&B (Kitchen, d'Bistro, Banquet) dan full/editor/read-only non-dataSheetsOnly.
@@ -598,7 +606,13 @@ export default async function DataSheetsPage({
   const [engineering, activeMonthMissingCogsCount, outgoingDiscrepancies, hkVhpRoomBreakdown] = await Promise.all([
     allowedTabs.has("eng") ? loadEngineeringJobs(me, propertyId, todayIso) : Promise.resolve(undefined),
     !dataSheetsOnly ? loadActiveMonthMissingCogsCount(propertyId, todayIso) : Promise.resolve(0),
-    getOutgoingDay1To8DiscrepanciesForProperty(propertyId, todayIso, allowedWebStores).catch(() => []),
+    getOutgoingDay1To8DiscrepanciesForProperty(propertyId, todayIso, outgoingNotificationStores).catch((err) => {
+      console.error(
+        "[data-sheets] Gagal memuat notifikasi Outgoing manual belum masuk VHP:",
+        err instanceof Error ? err.message : String(err),
+      );
+      return [];
+    }),
     allowHk && hkMonth
       ? getHkVhpRoomBreakdownForMonth(propertyId, hkMonth).catch((err) => {
           // Fail-open agar halaman /data-sheets tetap terbuka walau arsip VHP kamar gagal dibaca sementara.

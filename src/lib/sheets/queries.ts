@@ -15,9 +15,11 @@ import {
 import type { DmlOutletTotal } from "./dml-parser";
 import {
   computeOutgoingDay1To8Discrepancies,
+  isValidIsoDate,
   isWebStockStore,
   monthEndIso,
   previousPeriodMonthIso,
+  WEB_STOCK_STORES,
   type OutgoingCompareRow,
   type OutgoingDay1To8Discrepancy,
   type StagedVhpTransferRow,
@@ -160,10 +162,21 @@ function fail(what: string, message: string): never {
 
 async function fetchPaged<T>(
   what: string,
-  pageFn: (from: number, to: number) => PromiseLike<{ data: unknown[] | null; count: number | null; error: { message: string } | null }>,
+  pageFn: (
+    from: number,
+    to: number,
+  ) => PromiseLike<{
+    data: unknown[] | null;
+    count: number | null;
+    error: { code?: string | null; message: string } | null;
+  }>,
+  options?: { allowMissingSchema?: (err: { code?: string | null; message: string }) => boolean },
 ): Promise<T[]> {
   const first = await pageFn(0, PAGE - 1);
-  if (first.error) fail(what, first.error.message);
+  if (first.error) {
+    if (options?.allowMissingSchema?.(first.error)) return [];
+    fail(what, first.error.message);
+  }
   const all = [...((first.data ?? []) as T[])];
   const total = first.count ?? all.length;
   if (all.length < PAGE || total <= PAGE) return all;
@@ -270,7 +283,7 @@ function isMissing0112Schema(err: { code?: string | null; message?: string | nul
     err.code === "PGRST204" ||
     err.code === "42P01" ||
     err.code === "PGRST205" ||
-    (/item_section|wip_recipe_no|vhp_transfer_staging|total_transfer_in|total_transfer_out|movement_kind|transfer_id|counterparty_store|vhp_doc_no|vhp_delivery_note|vhp_supplier|vhp_source_hash|reconciled_by_movement_id|sheet_stock_transfers/i.test(
+    (/item_section|wip_recipe_no|vhp_transfer_staging|total_transfer_in|total_transfer_out|movement_kind|transfer_id|counterparty_store|vhp_doc_no|vhp_delivery_note|vhp_supplier|vhp_source_hash|reconciled_by_movement_id|reconciled_by_transfer_id|sheet_stock_transfers/i.test(
       err.message ?? "",
     ) &&
       /does not exist|could not find|schema cache/i.test(err.message ?? ""))
@@ -1211,6 +1224,10 @@ export const getDmlCatalogLines = cache(async (propertyId: string): Promise<DmlC
  * - Mulai tanggal 9 (`todayDay >= 9`): memantau bulan berjalan (`1–31`).
  * - Pada tanggal 1–8 (`todayDay < 9`): tetap memantau Outgoing manual bulan sebelumnya (mis. 28–31 Des selama masa
  *   rekonsiliasi 1–8 Jan), sambil tetap menyembunyikan Outgoing manual tgl 1–8 bulan berjalan.
+ * Catatan keamanan & env: pembacaan lintas gudang berjalan melalui `withPropertySupabaseCache` (`createAdminClient()`
+ * saat `SUPABASE_SECRET_KEY` terpasang) sehingga RLS PostgreSQL per gudang tetap terkunci ketat. Hanya galat skema/tabel
+ * belum terpasang (`isMissing0112Schema` / `isMissingVhpOptionalTable`) yang kembali kosong; galat DB sementara dilempar
+ * agar `unstable_cache` tidak menyimpan hasil gagal selama 300 detik.
  */
 export const getOutgoingDay1To8DiscrepanciesForProperty = cache(
   async (
@@ -1218,8 +1235,15 @@ export const getOutgoingDay1To8DiscrepanciesForProperty = cache(
     todayIso: string,
     allowedStores?: readonly WebStockStore[],
   ): Promise<OutgoingDay1To8Discrepancy[]> => {
+    if (!isValidIsoDate(todayIso)) return [];
     const todayDay = Number(todayIso.slice(8, 10));
     if (!Number.isInteger(todayDay) || todayDay < 1) return [];
+
+    const normalizedStores = allowedStores ? [...new Set(allowedStores.filter(isWebStockStore))].sort() : null;
+    if (normalizedStores && normalizedStores.length === 0) return [];
+    const normalizedSet = normalizedStores ? new Set<WebStockStore>(normalizedStores) : null;
+    const coversAllWebStores =
+      !normalizedSet || WEB_STOCK_STORES.every((store) => normalizedSet.has(store));
 
     const isPrevMonthRecon = todayDay < 9;
     let targetYm = todayIso.slice(0, 7);
@@ -1231,7 +1255,7 @@ export const getOutgoingDay1To8DiscrepanciesForProperty = cache(
 
     const startIso = `${targetYm}-01`;
     const endIso = monthEndIso(startIso);
-    const allowedKey = allowedStores ? [...allowedStores].sort().join(",") : "all";
+    const allowedKey = coversAllWebStores ? "all" : normalizedStores!.join(",");
 
     return withPropertySupabaseCache({
       propertyId,
@@ -1269,9 +1293,9 @@ export const getOutgoingDay1To8DiscrepanciesForProperty = cache(
           return out;
         };
 
-        let postedRaw: Array<Record<string, unknown>> = [];
-        try {
-          postedRaw = await fetchPaged<Record<string, unknown>>("Outgoing bulan berjalan", (from, to) =>
+        const postedRaw = await fetchPaged<Record<string, unknown>>(
+          "Outgoing bulan berjalan",
+          (from, to) =>
             supabase
               .from("sheet_stock_transfers")
               .select("transfer_date, from_store, to_store, item_code, item_name, unit, qty, doc_no, source, created_by_username", {
@@ -1284,17 +1308,15 @@ export const getOutgoingDay1To8DiscrepanciesForProperty = cache(
               .lte("transfer_date", endIso)
               .order("id", { ascending: true })
               .range(from, to),
-          );
-        } catch {
-          return [];
-        }
+          { allowMissingSchema: isMissing0112Schema },
+        );
 
         const manualOnly = toCompareRows(postedRaw.filter((r) => r.source === "web_manual"));
         if (manualOnly.length === 0) return [];
 
-        let stagedRaw: Array<Record<string, unknown>> = [];
-        try {
-          stagedRaw = await fetchPaged<Record<string, unknown>>("Staging transfer VHP bulan berjalan", (from, to) =>
+        const stagedRaw = await fetchPaged<Record<string, unknown>>(
+          "Staging transfer VHP bulan berjalan",
+          (from, to) =>
             supabase
               .from("vhp_transfer_staging")
               .select("transfer_date, from_store, to_store, item_code, item_name, unit, qty, doc_no", {
@@ -1305,11 +1327,8 @@ export const getOutgoingDay1To8DiscrepanciesForProperty = cache(
               .lte("transfer_date", endIso)
               .order("id", { ascending: true })
               .range(from, to),
-          );
-        } catch {
-          // Tabel vhp_transfer_staging (0126) belum terpasang pada lingkungan target.
-          stagedRaw = [];
-        }
+          { allowMissingSchema: isMissingVhpOptionalTable },
+        );
 
         const stagedRows = toCompareRows(stagedRaw);
         const vhpReference =
@@ -1319,7 +1338,7 @@ export const getOutgoingDay1To8DiscrepanciesForProperty = cache(
           todayIso,
           manualTransfers: manualOnly,
           vhpTransfers: vhpReference,
-          allowedStores: allowedStores ? new Set(allowedStores) : undefined,
+          allowedStores: coversAllWebStores ? undefined : normalizedSet ?? undefined,
           maxDay: 31,
         });
       },
@@ -1329,12 +1348,15 @@ export const getOutgoingDay1To8DiscrepanciesForProperty = cache(
 
 function isMissingVhpOptionalTable(err: { code?: string | null; message?: string | null } | null): boolean {
   if (!err) return false;
+  // Tolak kode transient koneksi/reload PostgREST agar tidak dianggap tabel hilang.
+  if (err.code === "PGRST000" || err.code === "PGRST001" || err.code === "PGRST002") return false;
   return (
     err.code === "42P01" ||
     err.code === "PGRST205" ||
     err.code === "42703" ||
     err.code === "PGRST204" ||
-    /does not exist|could not find|schema cache/i.test(err.message ?? "")
+    (/does not exist|could not find|schema cache/i.test(err.message ?? "") &&
+      !/retrying|could not query the database/i.test(err.message ?? ""))
   );
 }
 

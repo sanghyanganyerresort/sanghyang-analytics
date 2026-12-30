@@ -116,6 +116,12 @@ export interface StaffAccess {
    * Permintaan pemilik 14 Des 2026 khusus akun `gm`; hapus flag ini untuk menampilkannya kembali.
    */
   hideDashboard?: boolean;
+  /**
+   * Melihat notifikasi lonceng Outgoing Manual Belum Masuk VHP lintas seluruh departemen di `/data-sheets`
+   * tanpa membuka akses tab gudang, DML, CHECK COGS, Master Barang, atau hak edit departemen lain
+   * (permintaan pemilik 30 Des 2026 khusus `yudi` dan `gita`).
+   */
+  allOutgoingNotifications?: boolean;
 }
 
 /**
@@ -134,7 +140,7 @@ export const STAFF_ACCESS: ReadonlyMap<string, StaffAccess> = new Map<string, St
   ["fadil", { tier: "marketing" }],
   ["farhan", { tier: "engineering", stores: ["eng"] }],
   ["devita", { tier: "engineering", stores: ["hk", "laundry", "eng"] }],
-  ["gita", { tier: "department", stores: ["kitchen"] }],
+  ["gita", { tier: "department", stores: ["kitchen"], allOutgoingNotifications: true }],
   ["dian", { tier: "department", stores: ["kitchen"] }],
   ["rahadika", { tier: "department", stores: ["sg_food", "sg_bev"] }],
   ["ajo", { tier: "department", stores: ["sg_bev"] }],
@@ -144,7 +150,7 @@ export const STAFF_ACCESS: ReadonlyMap<string, StaffAccess> = new Map<string, St
   ["fadli", { tier: "department", stores: ["dbc"] }],
   ["lantita", { tier: "department", stores: ["bistro", "banquet"] }],
   ["dewa", { tier: "department", stores: ["bistro", "banquet"] }],
-  ["yudi", { tier: "department", stores: ["main"] }],
+  ["yudi", { tier: "department", stores: ["main"], allOutgoingNotifications: true }],
   ["meli", { tier: "department", stores: ["spa"], displayName: "Meli Indriani" }],
   ["romi", { tier: "department", stores: ["spa"] }],
   ["andri", { tier: "department", stores: ["security"] }],
@@ -300,6 +306,55 @@ export function canManageDeptMaterialRequest(
   const caps = getUserCapabilities(identifier, env);
   if (!caps.username || caps.dashboardOnly || caps.strictDataSheetsOnly || caps.isReadOnly || caps.dataSheetsOnly) return false;
   return ALL_MR_APPROVER_SET.has(caps.username);
+}
+
+/**
+ * Akun departemen yang khusus diberi akses notifikasi lonceng Outgoing Manual Belum Masuk VHP lintas seluruh
+ * departemen di `/data-sheets` (hanya notifikasi, tanpa membuka tab gudang/DML/CHECK COGS/Master Barang lain).
+ */
+export const ALL_OUTGOING_NOTIFICATION_EXTRA_USERNAMES: readonly string[] = usernamesWhere(
+  (a) => a.allOutgoingNotifications === true,
+);
+
+function hasAllOutgoingNotificationAccess(caps: UserCapabilities): boolean {
+  if (!caps.username || caps.dashboardOnly || !caps.canAccessDailyInventory) return false;
+  if (ALL_DATA_SHEET_STOCK_STORES.every((store) => caps.allowedDataSheetTabs.includes(store))) {
+    return true;
+  }
+  return STAFF_ACCESS.get(caps.username)?.allOutgoingNotifications === true;
+}
+
+/**
+ * True bila akun berhak melihat notifikasi lonceng Outgoing Manual Belum Masuk VHP lintas seluruh departemen:
+ * - Seluruh akun yang memang memiliki semua gudang (`developer`, `all_in` termasuk `amy`, `gm`, dan staf tak tercantum).
+ * - Akun departemen yang diberi izin khusus hanya-notifikasi (`yudi`, `gita`).
+ * Bersifat fail-closed bagi akun khusus Dashboard (`direksi`), tanpa Daily Inventory (`fadil`), akun pensiun,
+ * email eksternal, UUID fallback, dan sesi kosong.
+ * Prasyarat operasional: pembacaan lintas gudang berjalan melalui `withPropertySupabaseCache` (`SUPABASE_SECRET_KEY`)
+ * sehingga kebijakan RLS PostgreSQL per gudang tetap terkunci ketat.
+ */
+export function canViewAllOutgoingNotifications(
+  identifier: string | null | undefined,
+  env?: Record<string, string | undefined>,
+): boolean {
+  return hasAllOutgoingNotificationAccess(getUserCapabilities(identifier, env));
+}
+
+/**
+ * Daftar gudang yang dipantau untuk lonceng notifikasi Outgoing Manual Belum Masuk VHP di `/data-sheets`.
+ * Khusus `yudi` dan `gita`, mengembalikan `ALL_DATA_SHEET_STOCK_STORES` (identik dengan `amy` dan `all_in`),
+ * sementara `allowedDataSheetTabsForUser` tetap membatasi tab dan data gudang mereka hanya pada gudangnya sendiri.
+ */
+export function outgoingNotificationStoresForUser(
+  identifier: string | null | undefined,
+  env?: Record<string, string | undefined>,
+): readonly DataSheetStockStore[] {
+  const caps = getUserCapabilities(identifier, env);
+  if (!caps.username || caps.dashboardOnly || !caps.canAccessDailyInventory) return [];
+  if (hasAllOutgoingNotificationAccess(caps)) {
+    return ALL_DATA_SHEET_STOCK_STORES;
+  }
+  return caps.allowedDataSheetTabs.filter((t): t is DataSheetStockStore => t !== "dml");
 }
 
 /** Mengubah username internal menjadi label tampilan (mis. `direksi` -> `Direksi`, `meli` -> `Meli Indriani`). */

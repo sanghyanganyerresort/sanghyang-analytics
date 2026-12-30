@@ -20,7 +20,8 @@ vi.mock("@/lib/cache/cached", () => ({
   },
 }));
 
-import { getStoreWebMeta } from "./queries";
+import { ALL_DATA_SHEET_STOCK_STORES } from "@/lib/auth/capabilities";
+import { getOutgoingDay1To8DiscrepanciesForProperty, getStoreWebMeta } from "./queries";
 
 function createWebMetaSupabaseMock(opts: {
   months?: Array<{ period_month: string; input_mode: string; updated_at?: string | null }>;
@@ -458,5 +459,205 @@ describe("getStoreWebMeta (pengayaan catatan OUT Kasir VHP dengan nama menu terj
     expect(meta.movementNotes["mov-unlinked-ambiguous"]?.note).toBe(
       "OUT otomatis resep POS (Outlet Kembar, 1 menu)",
     );
+  });
+});
+
+function createOutgoingDiscrepancySupabaseMock(opts: {
+  transfers?: Array<Record<string, unknown>>;
+  staging?: Array<Record<string, unknown>>;
+  transfersError?: { code?: string; message: string } | null;
+  stagingError?: { code?: string; message: string } | null;
+}) {
+  const queriedTables: string[] = [];
+  const client = {
+    from: (table: string) => {
+      queriedTables.push(table);
+      const execute = async () => {
+        if (table === "sheet_stock_transfers") {
+          if (opts.transfersError) {
+            return { data: null, count: null, error: opts.transfersError };
+          }
+          const rows = opts.transfers ?? [];
+          return { data: rows, count: rows.length, error: null };
+        }
+        if (table === "vhp_transfer_staging") {
+          if (opts.stagingError) {
+            return { data: null, count: null, error: opts.stagingError };
+          }
+          const rows = opts.staging ?? [];
+          return { data: rows, count: rows.length, error: null };
+        }
+        return { data: [], count: 0, error: null };
+      };
+      const builder = {
+        select: () => builder,
+        eq: () => builder,
+        is: () => builder,
+        gte: () => builder,
+        lte: () => builder,
+        order: () => builder,
+        range: () => execute(),
+      };
+      return builder;
+    },
+  };
+  return { client, queriedTables };
+}
+
+describe("getOutgoingDay1To8DiscrepanciesForProperty (hardening cache key, fail-closed, dan anti cache poisoning)", () => {
+  const PROP = "11111111-1111-4111-8111-111111111111";
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    cacheCapture.lastKeyParts = [];
+  });
+
+  it("mengembalikan [] tanpa menyentuh cache/DB bila allowedStores kosong atau todayIso bukan tanggal ISO sah", async () => {
+    const mock = createOutgoingDiscrepancySupabaseMock({
+      transfers: [
+        {
+          transfer_date: "2026-12-20",
+          from_store: "main",
+          to_store: "hk",
+          item_code: "3304007",
+          item_name: "Guest Sleeper",
+          unit: "Pair",
+          qty: 5,
+          doc_no: null,
+          source: "web_manual",
+          created_by_username: "yudi",
+        },
+      ],
+    });
+    cacheCapture.client = mock.client;
+
+    expect(await getOutgoingDay1To8DiscrepanciesForProperty(PROP, "2026-12-30", [])).toEqual([]);
+    expect(await getOutgoingDay1To8DiscrepanciesForProperty(PROP, "invalid-09", ["main"])).toEqual([]);
+    expect(await getOutgoingDay1To8DiscrepanciesForProperty(PROP, "2026-02-31", ["main"])).toEqual([]);
+    expect(await getOutgoingDay1To8DiscrepanciesForProperty(PROP, "2026-12-30 ", ["main"])).toEqual([]);
+    expect(mock.queriedTables).toEqual([]);
+    expect(cacheCapture.lastKeyParts).toEqual([]);
+  });
+
+  it("menormalkan kunci cache untuk duplikat/urutan allowedStores dan menyatukan 20 gudang penuh dengan kunci 'all'", async () => {
+    const mock = createOutgoingDiscrepancySupabaseMock({
+      transfers: [
+        {
+          transfer_date: "2026-12-20",
+          from_store: "dbc",
+          to_store: "bar",
+          item_code: "2201126",
+          item_name: "Tequilla Jose Cuervo",
+          unit: "Btl",
+          qty: 2,
+          doc_no: null,
+          source: "web_manual",
+          created_by_username: "fadli",
+        },
+      ],
+      staging: [],
+    });
+    cacheCapture.client = mock.client;
+
+    await getOutgoingDay1To8DiscrepanciesForProperty(PROP, "2026-12-30", ["main", "kitchen", "main"]);
+    const keyDup = [...cacheCapture.lastKeyParts];
+    await getOutgoingDay1To8DiscrepanciesForProperty(PROP, "2026-12-30", ["kitchen", "main"]);
+    const keyOrdered = [...cacheCapture.lastKeyParts];
+    expect(keyDup).toEqual(keyOrdered);
+    expect(keyDup[3]).toBe("kitchen,main");
+
+    // Seluruh 20 gudang (yudi/gita/amy) berbagi kunci kanonis 'all' bersama pemanggilan tanpa batas gudang
+    const resAllStores = await getOutgoingDay1To8DiscrepanciesForProperty(
+      PROP,
+      "2026-12-30",
+      ALL_DATA_SHEET_STOCK_STORES,
+    );
+    const keyAllStores = [...cacheCapture.lastKeyParts];
+    const resUnbounded = await getOutgoingDay1To8DiscrepanciesForProperty(PROP, "2026-12-30");
+    const keyUnbounded = [...cacheCapture.lastKeyParts];
+
+    expect(keyAllStores).toEqual(keyUnbounded);
+    expect(keyAllStores[3]).toBe("all");
+    expect(resAllStores).toHaveLength(1);
+    expect(resUnbounded).toHaveLength(1);
+  });
+
+  it("tetap aman saat tabel opsional belum terpasang (42P01/PGRST205), tetapi melempar error transient DB agar tidak meracuni unstable_cache", async () => {
+    // 1. sheet_stock_transfers belum terpasang (42P01) -> kembali [] secara halus
+    cacheCapture.client = createOutgoingDiscrepancySupabaseMock({
+      transfersError: { code: "42P01", message: 'relation "public.sheet_stock_transfers" does not exist' },
+    }).client;
+    expect(await getOutgoingDay1To8DiscrepanciesForProperty(PROP, "2026-12-30", ALL_DATA_SHEET_STOCK_STORES)).toEqual(
+      [],
+    );
+
+    // 2. Error transient DB pada sheet_stock_transfers -> WAJIB melempar agar tidak meng-cache [] selama 300 detik
+    cacheCapture.client = createOutgoingDiscrepancySupabaseMock({
+      transfersError: { code: "57014", message: "canceling statement due to statement timeout" },
+    }).client;
+    await expect(
+      getOutgoingDay1To8DiscrepanciesForProperty(PROP, "2026-12-30", ALL_DATA_SHEET_STOCK_STORES),
+    ).rejects.toThrow(/Outgoing bulan berjalan gagal dibaca/);
+
+    // 3. vhp_transfer_staging belum terpasang (PGRST205) -> fallback sah ke baris source = 'vhp_sync'
+    cacheCapture.client = createOutgoingDiscrepancySupabaseMock({
+      transfers: [
+        {
+          transfer_date: "2026-12-20",
+          from_store: "main",
+          to_store: "hk",
+          item_code: "3304007",
+          item_name: "Guest Sleeper",
+          unit: "Pair",
+          qty: 4,
+          doc_no: null,
+          source: "web_manual",
+          created_by_username: "yudi",
+        },
+        {
+          transfer_date: "2026-12-20",
+          from_store: "main",
+          to_store: "hk",
+          item_code: "3304007",
+          item_name: "Guest Sleeper",
+          unit: "Pair",
+          qty: 4,
+          doc_no: "T-01",
+          source: "vhp_sync",
+          created_by_username: null,
+        },
+      ],
+      stagingError: { code: "PGRST205", message: "Could not find the table 'public.vhp_transfer_staging' in the schema cache" },
+    }).client;
+    expect(await getOutgoingDay1To8DiscrepanciesForProperty(PROP, "2026-12-30", ALL_DATA_SHEET_STOCK_STORES)).toEqual(
+      [],
+    );
+
+    // 4. Error transient DB/PostgREST (termasuk PGRST002 reload schema cache) pada vhp_transfer_staging -> WAJIB melempar
+    for (const transientErr of [
+      { code: "08006", message: "connection failure" },
+      { code: "PGRST002", message: "Could not query the database for the schema cache. Retrying." },
+    ]) {
+      cacheCapture.client = createOutgoingDiscrepancySupabaseMock({
+        transfers: [
+          {
+            transfer_date: "2026-12-20",
+            from_store: "main",
+            to_store: "hk",
+            item_code: "3304007",
+            item_name: "Guest Sleeper",
+            unit: "Pair",
+            qty: 4,
+            doc_no: null,
+            source: "web_manual",
+            created_by_username: "yudi",
+          },
+        ],
+        stagingError: transientErr,
+      }).client;
+      await expect(
+        getOutgoingDay1To8DiscrepanciesForProperty(PROP, "2026-12-30", ALL_DATA_SHEET_STOCK_STORES),
+      ).rejects.toThrow(/Staging transfer VHP bulan berjalan gagal dibaca/);
+    }
   });
 });

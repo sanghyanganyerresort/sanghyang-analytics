@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
+  ALL_DATA_SHEET_STOCK_STORES,
   ALL_DATA_SHEET_TABS,
+  ALL_OUTGOING_NOTIFICATION_EXTRA_USERNAMES,
   MARKETING_SCHEDULE_API_PREFIX,
   MARKETING_SCHEDULE_PATH,
   RESTRICTED_MARKETING_TAB_KEYS,
@@ -19,6 +21,7 @@ import {
   canMutateAppData,
   canTriggerUnifiedSync,
   canViewAllMaterialRequests,
+  canViewAllOutgoingNotifications,
   canViewAllWorkOrders,
   canViewDailyMonitor,
   canViewDashboard,
@@ -38,6 +41,7 @@ import {
   isRestrictedMarketingQuery,
   isRestrictedMarketingTabKey,
   normalizeCapabilityUsername,
+  outgoingNotificationStoresForUser,
   STAFF_ACCESS,
   WO_DIVISION_GROUPS,
   woDivisionGroup,
@@ -1357,5 +1361,122 @@ describe("akses Jadwal Marketing Gantt Chart (canViewMarketingSchedule & canEdit
     expect(canEditMarketingSchedule("komisaris", { DASHBOARD_ONLY_USERNAMES: "direksi,komisaris" })).toBe(false);
     expect(canViewMarketingSchedule("farras", { READ_ONLY_USERNAMES: "gm,direksi,farras" })).toBe(true);
     expect(canEditMarketingSchedule("farras", { READ_ONLY_USERNAMES: "gm,direksi,farras" })).toBe(false);
+  });
+});
+
+describe("notifikasi Outgoing lintas departemen khusus yudi & gita (hanya lonceng, tanpa membuka akses gudang lain)", () => {
+  it("memberi yudi dan gita hak notifikasi lintas semua departemen seperti amy sambil mengunci seluruh izin lain tetap sama persis", () => {
+    expect([...ALL_OUTGOING_NOTIFICATION_EXTRA_USERNAMES].sort()).toEqual(["gita", "yudi"]);
+
+    for (const [id, ownStore] of [
+      ["yudi", "main"],
+      ["YUDI@sanghyang-analytics.local", "main"],
+      ["gita", "kitchen"],
+      ["gita@sanghyang-analytics.local", "kitchen"],
+    ] as const) {
+      expect(canViewAllOutgoingNotifications(id), id).toBe(true);
+      expect(outgoingNotificationStoresForUser(id), id).toEqual(ALL_DATA_SHEET_STOCK_STORES);
+
+      // Pastikan HANYA notifikasi yang terbuka lintas departemen: seluruh akses gudang, DML, edit, dan rute tetap terkunci
+      const caps = getUserCapabilities(id);
+      expect(caps.allowedDataSheetTabs, `${id} tabs`).toEqual([ownStore]);
+      expect(canAccessDataSheetStore(id, ownStore), `${id} own`).toBe(true);
+      expect(canAccessDataSheetStore(id, ownStore === "main" ? "kitchen" : "main"), `${id} other`).toBe(false);
+      expect(canAccessDataSheetStore(id, "hk"), `${id} hk`).toBe(false);
+      expect(canAccessDataSheetStore(id, "bar"), `${id} bar`).toBe(false);
+      expect(canAccessDml(id), `${id} dml`).toBe(false);
+      expect(caps.dataSheetsOnly, `${id} simple`).toBe(true);
+      expect(caps.canEditDataSheets, `${id} edit`).toBe(false);
+      expect(caps.canViewDashboard, `${id} dashboard`).toBe(false);
+      expect(caps.canViewDailyMonitor, `${id} monitor`).toBe(false);
+      expect(caps.canAccessSettings, `${id} settings`).toBe(false);
+      expect(canViewAllWorkOrders(id), `${id} all wo`).toBe(false);
+      expect(canViewAllMaterialRequests(id), `${id} all mr`).toBe(false);
+      expect(isPathAllowedForUser(id, "/"), `${id} /`).toBe(false);
+      expect(isPathAllowedForUser(id, "/pantauan-harian"), `${id} /pantauan-harian`).toBe(false);
+      expect(isPathAllowedForUser(id, "/marketing"), `${id} /marketing`).toBe(false);
+    }
+
+    // Paritas persis dengan akun penuh (amy, farras, demon, awi, trian, hera, gm)
+    for (const fullUser of ["amy", "farras", "demon", "awi", "trian", "hera", "gm", "staf_baru"]) {
+      expect(canViewAllOutgoingNotifications(fullUser), fullUser).toBe(true);
+      expect(outgoingNotificationStoresForUser(fullUser), fullUser).toEqual(ALL_DATA_SHEET_STOCK_STORES);
+    }
+  });
+
+  it("tetap membatasi notifikasi akun departemen/engineering lain hanya pada gudangnya sendiri dan fail-closed untuk non-inventory/pensiun/kosong", () => {
+    const ownOnlyUsers: ReadonlyArray<readonly [string, readonly string[]]> = [
+      ["dian", ["kitchen"]],
+      ["supomo", ["bar"]],
+      ["farhan", ["eng"]],
+      ["devita", ["hk", "laundry", "eng"]],
+      ["rahadika", ["sg_food", "sg_bev"]],
+      ["ajo", ["sg_bev"]],
+      ["ridwan", ["sg_food"]],
+      ["vino", ["dbc"]],
+      ["fadli", ["dbc"]],
+      ["lantita", ["bistro", "banquet"]],
+      ["dewa", ["bistro", "banquet"]],
+      ["meli", ["spa"]],
+      ["romi", ["spa"]],
+      ["andri", ["security"]],
+      ["fo", ["front_office"]],
+      ["liani", ["hrd"]],
+      ["friska", ["admin"]],
+      ["fela", ["sales", "sport", "souvenir"]],
+    ];
+
+    for (const [username, stores] of ownOnlyUsers) {
+      expect(canViewAllOutgoingNotifications(username), username).toBe(false);
+      expect(outgoingNotificationStoresForUser(username), username).toEqual(stores);
+    }
+
+    for (const denied of [
+      "direksi",
+      "fadil",
+      "owner",
+      "kukuh",
+      "yudi@gmail.com",
+      "gita@gmail.com",
+      "11111111-1111-4111-8111-111111111111",
+      "",
+      null,
+      undefined,
+    ]) {
+      expect(canViewAllOutgoingNotifications(denied), String(denied)).toBe(false);
+      expect(outgoingNotificationStoresForUser(denied), String(denied)).toEqual([]);
+    }
+
+    // Override env DASHBOARD_ONLY_USERNAMES tetap menang (fail-closed) untuk yudi maupun gita
+    for (const u of ["yudi", "gita"]) {
+      expect(canViewAllOutgoingNotifications(u, { DASHBOARD_ONLY_USERNAMES: `direksi,${u}` }), u).toBe(false);
+      expect(outgoingNotificationStoresForUser(u, { DASHBOARD_ONLY_USERNAMES: `direksi,${u}` }), u).toEqual([]);
+    }
+
+    // Override env READ_ONLY_USERNAMES: yudi & gita tetap baca notifikasi lintas dept, dian tetap gudang sendiri
+    expect(canViewAllOutgoingNotifications("yudi", { READ_ONLY_USERNAMES: "yudi,dian" })).toBe(true);
+    expect(outgoingNotificationStoresForUser("yudi", { READ_ONLY_USERNAMES: "yudi,dian" })).toEqual(
+      ALL_DATA_SHEET_STOCK_STORES,
+    );
+    expect(canViewAllOutgoingNotifications("gita", { READ_ONLY_USERNAMES: "gita" })).toBe(true);
+    expect(outgoingNotificationStoresForUser("gita", { READ_ONLY_USERNAMES: "gita" })).toEqual(
+      ALL_DATA_SHEET_STOCK_STORES,
+    );
+    expect(canViewAllOutgoingNotifications("dian", { READ_ONLY_USERNAMES: "yudi,dian" })).toBe(false);
+    expect(outgoingNotificationStoresForUser("dian", { READ_ONLY_USERNAMES: "yudi,dian" })).toEqual(["kitchen"]);
+
+    // Override env DATA_SHEETS_ONLY_USERNAMES & STRICT_DATA_SHEETS_ONLY_USERNAMES tetap isolasi akun non-daftar
+    expect(canViewAllOutgoingNotifications("fadil", { DATA_SHEETS_ONLY_USERNAMES: "fadil" })).toBe(false);
+    expect(outgoingNotificationStoresForUser("fadil", { DATA_SHEETS_ONLY_USERNAMES: "fadil" })).toEqual([]);
+    expect(canViewAllOutgoingNotifications("dian", { DATA_SHEETS_ONLY_USERNAMES: "dian" })).toBe(false);
+    expect(outgoingNotificationStoresForUser("dian", { DATA_SHEETS_ONLY_USERNAMES: "dian" })).toEqual(["kitchen"]);
+    expect(canViewAllOutgoingNotifications("yudi", { STRICT_DATA_SHEETS_ONLY_USERNAMES: "yudi" })).toBe(true);
+    expect(canViewAllOutgoingNotifications("gita", { STRICT_DATA_SHEETS_ONLY_USERNAMES: "gita" })).toBe(true);
+    expect(canViewAllOutgoingNotifications("dian", { STRICT_DATA_SHEETS_ONLY_USERNAMES: "dian" })).toBe(false);
+    expect(outgoingNotificationStoresForUser("dian", { STRICT_DATA_SHEETS_ONLY_USERNAMES: "dian" })).toEqual([
+      "kitchen",
+    ]);
+    expect(canViewAllOutgoingNotifications("fadil", { STRICT_DATA_SHEETS_ONLY_USERNAMES: "fadil" })).toBe(false);
+    expect(outgoingNotificationStoresForUser("fadil", { STRICT_DATA_SHEETS_ONLY_USERNAMES: "fadil" })).toEqual([]);
   });
 });

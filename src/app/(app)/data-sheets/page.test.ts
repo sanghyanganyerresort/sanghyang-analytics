@@ -56,6 +56,10 @@ const mockHkItems = vi.hoisted(() => ({
   movementsByStore: {} as Record<string, Array<Record<string, unknown>>>,
   monthModesByStore: {} as Record<string, Record<string, "web" | "sheet">>,
   outgoingDiscrepancies: [] as Array<Record<string, unknown>>,
+  getOutgoingDay1To8DiscrepanciesForProperty: vi.fn<
+    (propertyId: string, todayIso: string, allowedStores?: readonly string[]) => Promise<Array<Record<string, unknown>>>
+  >(async (): Promise<Array<Record<string, unknown>>> => mockHkItems.outgoingDiscrepancies),
+  getHkItemsCalls: [] as string[],
   dmlSheets: [] as Array<Record<string, unknown>>,
   dmlSheetModes: {} as Record<string, "web" | "sheet">,
   dmlLinesBySheet: {} as Record<string, Array<Record<string, unknown>>>,
@@ -73,10 +77,13 @@ vi.mock("@/lib/sheets/queries", () => ({
   getSyncStates: async () => syncStatesFixture.states,
   getDmlSheets: async () => mockHkItems.dmlSheets,
   getDmlCatalogLines: async () => [],
-  getHkItems: async (_propId: string, store?: string) => mockHkItems.byStore[store ?? "hk"] ?? [],
+  getHkItems: async (_propId: string, store?: string) => {
+    mockHkItems.getHkItemsCalls.push(store ?? "hk");
+    return mockHkItems.byStore[store ?? "hk"] ?? [];
+  },
   getHkMovements: async (_propId: string, store?: string) => mockHkItems.movementsByStore[store ?? "hk"] ?? [],
   getStoreTransfers: async () => ({ schemaReady: true, transfers: [] }),
-  getOutgoingDay1To8DiscrepanciesForProperty: async () => mockHkItems.outgoingDiscrepancies,
+  getOutgoingDay1To8DiscrepanciesForProperty: mockHkItems.getOutgoingDay1To8DiscrepanciesForProperty,
   getDmlLines: async (_propId: string, sheetName: string) => mockHkItems.dmlLinesBySheet[sheetName] ?? [],
   getDmlVhpPurchasesForWindow: mockHkItems.getDmlVhpPurchasesForWindow,
   getStoreWebMeta: async (_propId: string, store?: string) => ({
@@ -153,6 +160,7 @@ import { HkSection } from "./hk-section";
 import { ManualMenuCogsSection } from "./manual-menu-cogs-section";
 import { MasterBarangSection } from "./master-barang-section";
 import { OutCogsSection } from "./out-cogs-section";
+import { ALL_DATA_SHEET_STOCK_STORES } from "@/lib/auth/capabilities";
 import { OutgoingDiscrepancyBell } from "./outgoing-discrepancy-bell";
 import { ReceivingSummarySection } from "./receiving-summary-section";
 import { SheetsDashboardTabs } from "./sheets-dashboard-tabs";
@@ -188,6 +196,8 @@ describe("DataSheetsPage and SheetsDashboardTabs query tab sync", () => {
     mockHkItems.movementsByStore = {};
     mockHkItems.monthModesByStore = {};
     mockHkItems.outgoingDiscrepancies = [];
+    mockHkItems.getOutgoingDay1To8DiscrepanciesForProperty.mockClear();
+    mockHkItems.getHkItemsCalls = [];
     mockHkItems.dmlSheets = [];
     mockHkItems.dmlSheetModes = {};
     mockHkItems.dmlLinesBySheet = {};
@@ -1780,5 +1790,98 @@ describe("DataSheetsPage and SheetsDashboardTabs query tab sync", () => {
     });
     const [hkSectionEl] = findElements(tabsTree, (el) => el.type === HkSection);
     expect(hkSectionEl.props.vhpRoomDays).toEqual([sampleDay]);
+  });
+
+  it("memberi yudi dan gita notifikasi lonceng Outgoing seluruh departemen (identik amy) tanpa membuka akses gudang/tab departemen lain, sementara departemen lain tetap terisolasi", async () => {
+    const crossDeptDiscrepancies = [
+      {
+        key: "2026-12-20|dbc|bar|2201126",
+        transferDate: "2026-12-20",
+        fromStore: "dbc",
+        toStore: "bar",
+        itemCode: "2201126",
+        itemName: "Tequilla Jose Cuervo 750ml",
+        unit: "Btl",
+        manualQty: 2,
+        vhpQty: 0,
+        diffQty: 2,
+        kind: "only_manual",
+        docNos: ["M001"],
+        actorUsernames: ["fadli"],
+      },
+      {
+        key: "2026-12-21|main|hk|3304007",
+        transferDate: "2026-12-21",
+        fromStore: "main",
+        toStore: "hk",
+        itemCode: "3304007",
+        itemName: "Guest Sleeper",
+        unit: "Pair",
+        manualQty: 10,
+        vhpQty: 0,
+        diffQty: 10,
+        kind: "only_manual",
+        docNos: [],
+        actorUsernames: ["yudi"],
+      },
+    ];
+    mockHkItems.outgoingDiscrepancies = crossDeptDiscrepancies;
+
+    // 1. amy, yudi, dan gita semuanya meneruskan ALL_DATA_SHEET_STOCK_STORES ke kueri notifikasi lonceng
+    for (const [username, expectedStores, expectedManualCogs] of [
+      ["yudi", ["main"], false],
+      ["gita", ["kitchen"], true],
+    ] as const) {
+      mockHkItems.getOutgoingDay1To8DiscrepanciesForProperty.mockClear();
+      mockHkItems.getHkItemsCalls = [];
+      authRuntime.user = { id: `u-${username}`, role: "staff", propertyId: "prop-1", username };
+
+      const tree = await DataSheetsPage({ searchParams: Promise.resolve({ tab: "hk" }) });
+
+      expect(mockHkItems.getOutgoingDay1To8DiscrepanciesForProperty).toHaveBeenCalledTimes(1);
+      const passedStores = mockHkItems.getOutgoingDay1To8DiscrepanciesForProperty.mock.calls[0]?.[2];
+      expect(passedStores, `${username} notif stores`).toEqual(ALL_DATA_SHEET_STOCK_STORES);
+
+      // Lonceng menerima seluruh notifikasi lintas departemen (termasuk dbc -> bar yang bukan gudang yudi/gita)
+      const [bell] = findElements(tree, (el) => el.type === OutgoingDiscrepancyBell);
+      expect(bell, username).toBeDefined();
+      expect(bell.props.discrepancies, username).toEqual(crossDeptDiscrepancies);
+
+      // HANYA notifikasinya saja: tab, gudang yang dimuat, DML, CHECK COGS, Master Barang, dan hak edit tetap terkunci ketat
+      const [tabs] = findElements(tree, (el) => el.type === SheetsDashboardTabs);
+      expect(tabs.key, username).toBe(expectedStores[0]);
+      expect((tabs.props.stores as Array<{ id: string }>).map((s) => s.id), username).toEqual(expectedStores);
+      expect(tabs.props.allowedWebStores, username).toEqual(expectedStores);
+      expect(tabs.props.allowHk, username).toBe(false);
+      expect(tabs.props.allowDml, username).toBe(false);
+      expect(tabs.props.allowCheckCogs, username).toBe(false);
+      expect(tabs.props.allowMasterCatalog, username).toBe(false);
+      expect(tabs.props.allowOutCogs, username).toBe(false);
+      expect(tabs.props.allowManualMenuCogs, username).toBe(expectedManualCogs);
+      expect(tabs.props.canEdit, username).toBe(false);
+      expect(mockHkItems.getHkItemsCalls, `${username} queried stores`).toEqual(expectedStores);
+    }
+
+    // 2. Bandingkan dengan amy (persis sama daftar gudang notifikasinya)
+    mockHkItems.getOutgoingDay1To8DiscrepanciesForProperty.mockClear();
+    authRuntime.user = { id: "u-amy", role: "staff", propertyId: "prop-1", username: "amy" };
+    await DataSheetsPage({ searchParams: Promise.resolve({}) });
+    expect(mockHkItems.getOutgoingDay1To8DiscrepanciesForProperty.mock.calls[0]?.[2]).toEqual(
+      ALL_DATA_SHEET_STOCK_STORES,
+    );
+
+    // 3. Departemen lain (dian, supomo, devita, farhan) TETAP hanya menerima notifikasi gudang sendiri
+    for (const [username, ownStores] of [
+      ["dian", ["kitchen"]],
+      ["supomo", ["bar"]],
+      ["devita", ["hk", "laundry", "eng"]],
+      ["farhan", ["eng"]],
+    ] as const) {
+      mockHkItems.getOutgoingDay1To8DiscrepanciesForProperty.mockClear();
+      authRuntime.user = { id: `u-${username}`, role: "staff", propertyId: "prop-1", username };
+      await DataSheetsPage({ searchParams: Promise.resolve({}) });
+      const passedStores = mockHkItems.getOutgoingDay1To8DiscrepanciesForProperty.mock.calls[0]?.[2];
+      expect(passedStores, `${username} isolated notif stores`).toEqual(ownStores);
+    }
   });
 });
