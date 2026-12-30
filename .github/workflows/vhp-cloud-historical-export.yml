@@ -1,0 +1,122 @@
+name: VHP Cloud Historical Stock Export (Read-Only, Private)
+
+# Ekspor manual baca-saja arsip stok & mutasi bulan tutup buku dari VHP Cloud ke Private Supabase Storage.
+# Tidak berjalan otomatis (tanpa cron/push), tidak menulis ke database aplikasi, dan tidak mengunggah
+# artifact publik GitHub Actions sehingga data bisnis tetap privat.
+on:
+  workflow_dispatch:
+    inputs:
+      period_month:
+        description: "Bulan tutup buku YYYY-MM (mis. 2026-11)"
+        required: true
+        default: "2026-11"
+      store_no:
+        description: "Nomor gudang VHP (29 = Sunset Grill Store, 0 = semua gudang)"
+        required: true
+        default: "29"
+      storage_object_path:
+        description: "Path objek di Private Supabase Storage (bucket source-files)"
+        required: true
+        default: "vhp-exports/historical-stock-2026-11-store29.json.gz"
+
+permissions: {}
+
+concurrency:
+  group: vhp-cloud-historical-export
+  cancel-in-progress: false
+
+jobs:
+  export-historical-stock:
+    name: Export VHP Cloud Historical Stock (Read-Only -> Private Storage)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Verify OpenJDK toolchain (java & javac)
+        run: |
+          java -version
+          javac -version
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.12.23"
+          enable-cache: true
+
+      - name: Install vhp-linux Python dependencies
+        run: |
+          uv venv vhp-linux/.venv --python 3.12
+          uv pip install --python vhp-linux/.venv/bin/python -e vhp-linux
+
+      - name: Cache OpenEdge runtime JARs
+        id: openedge-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            vhp-linux/runtime/openedge/o4glrt.jar
+            vhp-linux/runtime/openedge/messages.jar
+          key: vhp-openedge-jars-v1-${{ runner.os }}
+
+      - name: Download OpenEdge runtime JARs from Private Supabase Storage
+        if: steps.openedge-cache.outputs.cache-hit != 'true'
+        env:
+          NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL }}
+          SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
+          SUPABASE_STORAGE_BUCKET: ${{ secrets.SUPABASE_STORAGE_BUCKET }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          SUPABASE_URL="${NEXT_PUBLIC_SUPABASE_URL%/}"
+          BUCKET="${SUPABASE_STORAGE_BUCKET:-source-files}"
+          if [ -z "${SUPABASE_URL}" ] || [ -z "${SUPABASE_SECRET_KEY}" ]; then
+            echo "::error::Secret NEXT_PUBLIC_SUPABASE_URL atau SUPABASE_SECRET_KEY belum dikonfigurasi." >&2
+            exit 1
+          fi
+          mkdir -p vhp-linux/runtime/openedge
+          for jar in o4glrt.jar messages.jar; do
+            curl --fail --silent --show-error \
+              --connect-timeout 15 --max-time 60 --retry 2 --retry-delay 2 \
+              -H "Authorization: Bearer ${SUPABASE_SECRET_KEY}" \
+              -H "apikey: ${SUPABASE_SECRET_KEY}" \
+              "${SUPABASE_URL}/storage/v1/object/${BUCKET}/vhp-runtime/${jar}" \
+              -o "vhp-linux/runtime/openedge/${jar}"
+          done
+
+      - name: Export VHP Historical Stock (Read-Only -> Private Supabase Storage)
+        env:
+          VHP_HEADLESS_MODE: "true"
+          VHP_DATA_MODE: "cloud_readonly_pure"
+          VHP_CLOUD_READONLY: "true"
+          VHP_CLOUD_RECIPE_WRITE_ENABLED: "false"
+          VHP_CLOUD_SYNC_ENABLED: "true"
+          VHP_CLOUD_HOST: ${{ secrets.VHP_CLOUD_HOST }}
+          VHP_CLOUD_PORT: ${{ secrets.VHP_CLOUD_PORT }}
+          VHP_CLOUD_USERNAME: ${{ secrets.VHP_CLOUD_USERNAME }}
+          VHP_CLOUD_PASSWORD: ${{ secrets.VHP_CLOUD_PASSWORD }}
+          NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL }}
+          SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
+          SUPABASE_STORAGE_BUCKET: ${{ secrets.SUPABASE_STORAGE_BUCKET }}
+          INPUT_PERIOD_MONTH: ${{ inputs.period_month }}
+          INPUT_STORE_NO: ${{ inputs.store_no }}
+          INPUT_STORAGE_PATH: ${{ inputs.storage_object_path }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "${VHP_CLOUD_HOST}" ] || [ -z "${VHP_CLOUD_PORT}" ] || [ -z "${VHP_CLOUD_USERNAME}" ] || [ -z "${VHP_CLOUD_PASSWORD}" ]; then
+            echo "::error::Secret VHP_CLOUD_* belum dikonfigurasi di GitHub Actions Secrets." >&2
+            exit 1
+          fi
+          vhp-linux/.venv/bin/python -u scripts/ops/export-vhp-historical-stock.py \
+            --period-month "${INPUT_PERIOD_MONTH}" \
+            --store-no "${INPUT_STORE_NO}" \
+            --output "/tmp/vhp-historical-stock.json.gz" \
+            --upload-storage-path "${INPUT_STORAGE_PATH}" \
+            --timeout-seconds 300
+          rm -f "/tmp/vhp-historical-stock.json.gz"

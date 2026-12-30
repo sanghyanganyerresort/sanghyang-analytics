@@ -65,7 +65,10 @@ public final class OpenEdgeReadOnlyBridge {
             "dump-h-rezlinbl.p",
             "prepare-recipe-listbl.p",
             "dump-l-bestandbl.p",
-            "dump-l-opbl.p"
+            "dump-l-opbl.p",
+            "dump-l-besthisbl.p",
+            "dump-l-ophisbl.p",
+            "stock-houtgoing-btn-gobl.p"
         ))
     );
 

@@ -87,6 +87,9 @@ EXTRA_VERIFIED_READONLY_PROCEDURES: frozenset[str] = frozenset(
         "prepare-recipe-listbl.p",
         "dump-l-bestandbl.p",
         "dump-l-opbl.p",
+        "dump-l-besthisbl.p",
+        "dump-l-ophisbl.p",
+        "stock-houtgoing-btn-gobl.p",
     }
 )
 
@@ -412,6 +415,81 @@ EXTRA_READONLY_PROCEDURE_SPECS: dict[str, dict[str, Any]] = {
                 {"name": "pos", "type": "INTEGER", "extent": 0},
                 {"name": "betriebsnr", "type": "INTEGER", "extent": 0},
                 {"name": "deci1", "type": "DECIMAL", "extent": 4},
+            ]
+        },
+    },
+    "dump-l-besthisbl.p": {
+        "domain": "Inventory & Purchasing",
+        "sync_target": "inv_stock_balances_history",
+        "params": [
+            {"name": "t-l-besthis", "mode": "OUTPUT", "type": "TEMP-TABLE", "table": "l-besthis"},
+        ],
+        "tt_columns": {
+            "t-l-besthis": [
+                {"name": "artnr", "type": "INTEGER", "extent": 0},
+                {"name": "lager-nr", "type": "INTEGER", "extent": 0},
+                {"name": "anf-best-dat", "type": "DATE", "extent": 0},
+                {"name": "anz-anf-best", "type": "DECIMAL", "extent": 0},
+                {"name": "val-anf-best", "type": "DECIMAL", "extent": 0},
+                {"name": "anz-eingang", "type": "DECIMAL", "extent": 0},
+                {"name": "wert-eingang", "type": "DECIMAL", "extent": 0},
+                {"name": "anz-ausgang", "type": "DECIMAL", "extent": 0},
+                {"name": "wert-ausgang", "type": "DECIMAL", "extent": 0},
+                {"name": "betriebsnr", "type": "INTEGER", "extent": 0},
+            ]
+        },
+    },
+    "dump-l-ophisbl.p": {
+        "domain": "Inventory & Purchasing",
+        "sync_target": "inv_stock_operations_history",
+        "params": [
+            {"name": "t-l-ophis", "mode": "OUTPUT", "type": "TEMP-TABLE", "table": "l-ophis"},
+        ],
+        "tt_columns": {
+            "t-l-ophis": [
+                {"name": "artnr", "type": "INTEGER", "extent": 0},
+                {"name": "datum", "type": "DATE", "extent": 0},
+                {"name": "lief-nr", "type": "INTEGER", "extent": 0},
+                {"name": "lager-nr", "type": "INTEGER", "extent": 0},
+                {"name": "anzahl", "type": "DECIMAL", "extent": 0},
+                {"name": "einzelpreis", "type": "DECIMAL", "extent": 0},
+                {"name": "warenwert", "type": "DECIMAL", "extent": 0},
+                {"name": "op-art", "type": "INTEGER", "extent": 0},
+                {"name": "docu-nr", "type": "CHARACTER", "extent": 0},
+                {"name": "lscheinnr", "type": "CHARACTER", "extent": 0},
+                {"name": "fibukonto", "type": "CHARACTER", "extent": 0},
+            ]
+        },
+    },
+    "stock-houtgoing-btn-gobl.p": {
+        "domain": "Inventory & Costing",
+        "sync_target": "inv_outgoing_history",
+        "params": [
+            {"name": "from-lager", "mode": "INPUT", "type": "INTEGER", "default": 0},
+            {"name": "to-lager", "mode": "INPUT", "type": "INTEGER", "default": 0},
+            {"name": "from-date", "mode": "INPUT", "type": "DATE", "default": None},
+            {"name": "to-date", "mode": "INPUT", "type": "DATE", "default": None},
+            {"name": "from-art", "mode": "INPUT", "type": "INTEGER", "default": 0},
+            {"name": "to-art", "mode": "INPUT", "type": "INTEGER", "default": 0},
+            {"name": "from-grp", "mode": "INPUT", "type": "INTEGER", "default": 0},
+            {"name": "to-grp", "mode": "INPUT", "type": "INTEGER", "default": 0},
+            {"name": "t-list", "mode": "OUTPUT", "type": "TEMP-TABLE", "table": "list"},
+        ],
+        "tt_columns": {
+            "t-list": [
+                {"name": "nr", "type": "INTEGER", "extent": 0},
+                {"name": "f-lager", "type": "INTEGER", "extent": 0},
+                {"name": "fibu", "type": "CHARACTER", "extent": 0},
+                {"name": "f-bezeich", "type": "CHARACTER", "extent": 0},
+                {"name": "t-bezeich", "type": "CHARACTER", "extent": 0},
+                {"name": "artnr", "type": "CHARACTER", "extent": 0},
+                {"name": "bezeich", "type": "CHARACTER", "extent": 0},
+                {"name": "qty", "type": "DECIMAL", "extent": 0},
+                {"name": "price", "type": "DECIMAL", "extent": 0},
+                {"name": "val", "type": "DECIMAL", "extent": 0},
+                {"name": "t-qty", "type": "DECIMAL", "extent": 0},
+                {"name": "t-price", "type": "DECIMAL", "extent": 0},
+                {"name": "t-val", "type": "DECIMAL", "extent": 0},
             ]
         },
     },

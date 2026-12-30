@@ -548,7 +548,7 @@ def test_report_archive_sanitizers_strip_vhp_suffixes_and_bound_resplan_12m():
 
 
 def test_inventory_dump_readonly_allowlist_java_guard_and_forbidden_procedures(tmp_path: Path):
-    """dump-l-bestandbl.p & dump-l-opbl.p diizinkan di Python+Java+r-code; 4 prosedur tulis/berisiko WAJIB ditolak keras."""
+    """dump-l-bestandbl/opbl/besthisbl/ophisbl & stock-houtgoing-btn-gobl diizinkan di Python+Java+r-code; prosedur tulis/berisiko ditolak keras."""
     import os
 
     from vhp_linux.rea.bl_contracts import (
@@ -560,10 +560,18 @@ def test_inventory_dump_readonly_allowlist_java_guard_and_forbidden_procedures(t
     )
     from vhp_linux.rea.vhplib_graph import read_pl_toc_entries
 
-    allowed_procs = ("dump-l-bestandbl.p", "dump-l-opbl.p")
+    allowed_procs = (
+        "dump-l-bestandbl.p",
+        "dump-l-opbl.p",
+        "dump-l-besthisbl.p",
+        "dump-l-ophisbl.p",
+        "stock-houtgoing-btn-gobl.p",
+    )
     forbidden_procs = (
         "stock-movelist-btn-gobl.p",
         "stock-houtlist-btn-gobl.p",
+        "stock-hmovelist-create-listbl.p",
+        "fb-reconsilehisbl.p",
         "load-h-artikel1bl.p",
         "s-stockout-h-rezlinbl.p",
     )
@@ -634,4 +642,70 @@ def test_inventory_dump_readonly_allowlist_java_guard_and_forbidden_procedures(t
                 (p["name"], p["mode"], p["type"]) for p in contract["params"]
             ]
             assert spec["tt_columns"] == contract["tt_columns"]
+
+
+def test_historical_stock_export_filter_and_storage_guard():
+    """Saringan arsip stok historis menyertakan saldo periode, saldo dorman, mutasi gudang sasaran, lawan transfer, dan menolak path storage di luar vhp-exports/."""
+    import importlib.util
+
+    script_path = Path(__file__).resolve().parents[2] / "scripts" / "ops" / "export-vhp-historical-stock.py"
+    spec = importlib.util.spec_from_file_location("export_vhp_historical_stock", script_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    assert mod.resolve_period_bounds("2026-11") == ("2026-11-01", "2026-11-30")
+
+    snap = mod.filter_historical_snapshot(
+        period_month="2026-11",
+        store_no=29,
+        stores_rows=[{"lager-nr": 1, "bezeich": "MAIN STORE"}, {"lager-nr": 29, "bezeich": "SUNSET GRILL STORE"}],
+        besthis_rows=[
+            {"lager-nr": 29, "artnr": 1107782, "anf-best-dat": "2026-11-01", "anz-anf-best": 5.0},
+            {"lager-nr": 29, "artnr": 1101013, "anf-best-dat": "2026-09-01", "anz-anf-best": 2.0},
+            {"lager-nr": 29, "artnr": 1101013, "anf-best-dat": "2026-10-01", "anz-anf-best": 3.0},
+            {"lager-nr": 1, "artnr": 1107782, "anf-best-dat": "2026-11-01", "anz-anf-best": 99.0},
+        ],
+        ophis_rows=[
+            {"lager-nr": 29, "artnr": 1107782, "datum": "2026-11-05", "op-art": 2, "anzahl": 25.0, "lscheinnr": "TR-001", "docu-nr": "D-001"},
+            {"lager-nr": 1, "artnr": 1107782, "datum": "2026-11-05", "op-art": 4, "anzahl": 25.0, "lscheinnr": "TR-001", "docu-nr": "D-001"},
+            {"lager-nr": 1, "artnr": 1107782, "datum": "2026-11-06", "op-art": 4, "anzahl": 10.0, "lscheinnr": "TR-999", "docu-nr": "D-999"},
+            {"lager-nr": 29, "artnr": 1107782, "datum": "2026-10-31", "op-art": 2, "anzahl": 10.0, "lscheinnr": "TR-OLD", "docu-nr": "D-OLD"},
+        ],
+        op_rows=[
+            {"lager-nr": 1, "pos": 29, "artnr": 1107782, "datum": "2026-11-10", "op-art": 4, "loeschflag": 0, "anzahl": 5.0},
+            {"lager-nr": 1, "pos": 29, "artnr": 1107782, "datum": "2026-11-10", "op-art": 4, "loeschflag": 2, "anzahl": 5.0},
+        ],
+        bestand_rows=[
+            {"lager-nr": 29, "artnr": 1107782, "anf-best-dat": "2026-12-01", "anz-anf-best": 12.0},
+            {"lager-nr": 1, "artnr": 1107782, "anf-best-dat": "2026-12-01", "anz-anf-best": 50.0},
+        ],
+        houtgoing_rows=[
+            {"f-lager": 29, "f-bezeich": "SUNSET GRILL STORE", "t-bezeich": "KITCHEN STORE", "artnr": "1107782", "qty": 2.0},
+            {"f-lager": 1, "f-bezeich": "MAIN STORE", "t-bezeich": "29 SUNSET GRILL STORE", "artnr": "1107782", "qty": 25.0},
+            {"f-lager": 1, "f-bezeich": "MAIN STORE", "t-bezeich": "BAR STORE", "artnr": "2200001", "qty": 10.0},
+        ],
+        stockin_rows=[],
+        business_date="2026-12-30",
+    )
+
+    assert len(snap["bestand_target"]) == 1
+    assert snap["bestand_target"][0]["anz-anf-best"] == 12.0
+    assert len(snap["besthis_period"]) == 1
+    assert snap["besthis_period"][0]["artnr"] == 1107782
+    assert len(snap["besthis_prior_dormant"]) == 1
+    assert snap["besthis_prior_dormant"][0]["anf-best-dat"] == "2026-10-01"
+    assert len(snap["ophis_target"]) == 1
+    assert len(snap["ophis_counterparty"]) == 1
+    assert snap["ophis_counterparty"][0]["lager-nr"] == 1
+    assert len(snap["op_period"]) == 1
+    assert len(snap["houtgoing"]) == 2
+    assert snap["counts"]["houtgoing_all_cloud_rows"] == 3
+    assert "BAR STORE" in snap["houtgoing_distinct_destinations"]
+
+    with pytest.raises(ValueError):
+        mod.upload_private_supabase_storage(object_path="vhp-runtime/o4glrt.jar", gzip_bytes=b"x")
+    with pytest.raises(ValueError):
+        mod.upload_private_supabase_storage(object_path="vhp-exports/../vhp-runtime/o4glrt.jar", gzip_bytes=b"x")
+
 
