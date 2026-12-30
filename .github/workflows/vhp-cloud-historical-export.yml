@@ -113,10 +113,15 @@ jobs:
             echo "::error::Secret VHP_CLOUD_* belum dikonfigurasi di GitHub Actions Secrets." >&2
             exit 1
           fi
+          MEM_MB="$(awk '/MemTotal/{printf "%d", $2/1024}' /proc/meminfo)"
+          HEAP_MB=$(( MEM_MB * 60 / 100 ))
+          if [ "${HEAP_MB}" -lt 2048 ]; then HEAP_MB=2048; fi
+          if [ "${HEAP_MB}" -gt 6144 ]; then HEAP_MB=6144; fi
+          export VHP_JAVA_MAX_HEAP="${HEAP_MB}m"
           vhp-linux/.venv/bin/python -u scripts/ops/export-vhp-historical-stock.py \
             --period-month "${INPUT_PERIOD_MONTH}" \
             --store-no "${INPUT_STORE_NO}" \
             --output "/tmp/vhp-historical-stock.json.gz" \
             --upload-storage-path "${INPUT_STORAGE_PATH}" \
-            --timeout-seconds 300
+            --timeout-seconds 360
           rm -f "/tmp/vhp-historical-stock.json.gz"

@@ -100,11 +100,15 @@ def build_historical_snapshot(
     stockin_target_rows: list[dict[str, Any]],
     stockin_all_rows: list[dict[str, Any]],
     business_date: str,
+    besthis_rows: list[dict[str, Any]] | None = None,
+    ophis_rows: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Menyusun & menyaring snapshot historis VHP Cloud ke periode dan gudang sasaran secara deterministik."""
     date_from, date_to = resolve_period_bounds(period_month)
     prev_from, prev_to = resolve_period_bounds(prev_period_month)
     target_store = int(store_no)
+    besthis_all = list(besthis_rows or [])
+    ophis_all = list(ophis_rows or [])
 
     target_store_name = ""
     for st in stores_rows:
@@ -160,6 +164,44 @@ def build_historical_snapshot(
         or (target_store > 0 and _int_val(row.get("iSt")) == target_store)
     ]
 
+    besthis_target = [
+        r
+        for r in besthis_all
+        if _int_val(r.get("artnr")) > 0
+        and (target_store <= 0 or _int_val(r.get("lager-nr")) == target_store)
+    ]
+    ophis_in_period = [
+        r for r in ophis_all if date_from <= _norm_date(r.get("datum")) <= date_to
+    ]
+    if target_store > 0:
+        ophis_target = [r for r in ophis_in_period if _int_val(r.get("lager-nr")) == target_store]
+        doc_keys: set[tuple[str, str]] = set()
+        for r in ophis_target:
+            tx_dt = _norm_date(r.get("datum"))
+            ls = str(r.get("lscheinnr") or "").strip()
+            dc = str(r.get("docu-nr") or "").strip()
+            if ls:
+                doc_keys.add(("lscheinnr", f"{tx_dt}|{ls}"))
+            if dc:
+                doc_keys.add(("docu-nr", f"{tx_dt}|{dc}"))
+        ophis_counterparty = [
+            r
+            for r in ophis_in_period
+            if _int_val(r.get("lager-nr")) != target_store
+            and (
+                ("lscheinnr", f"{_norm_date(r.get('datum'))}|{str(r.get('lscheinnr') or '').strip()}") in doc_keys
+                or ("docu-nr", f"{_norm_date(r.get('datum'))}|{str(r.get('docu-nr') or '').strip()}") in doc_keys
+            )
+        ]
+    else:
+        ophis_target = ophis_in_period
+        ophis_counterparty = []
+
+    ophis_target_by_op_art: dict[str, int] = {}
+    for r in ophis_target:
+        k = str(_int_val(r.get("op-art")))
+        ophis_target_by_op_art[k] = ophis_target_by_op_art.get(k, 0) + 1
+
     return {
         "schema_version": 2,
         "exported_at": datetime.now(UTC).isoformat(timespec="seconds"),
@@ -177,6 +219,11 @@ def build_historical_snapshot(
             "main_groups": len(main_groups_rows),
             "bestand_total_cloud_rows": len(bestand_rows),
             "bestand_target_rows": len(bestand_target),
+            "besthis_target_rows": len(besthis_target),
+            "ophis_period_all_stores_rows": len(ophis_in_period),
+            "ophis_target_rows": len(ophis_target),
+            "ophis_counterparty_rows": len(ophis_counterparty),
+            "ophis_target_by_op_art": ophis_target_by_op_art,
             "op_period_rows": len(op_in_period),
             "onhand_prev_by_group": {k: len(v) for k, v in onhand_prev_by_group.items()},
             "onhand_period_by_group": {k: len(v) for k, v in onhand_period_by_group.items()},
@@ -193,6 +240,9 @@ def build_historical_snapshot(
         "stores": stores_rows,
         "main_groups": main_groups_rows,
         "bestand_target": bestand_target,
+        "besthis_target": besthis_target,
+        "ophis_target": ophis_target,
+        "ophis_counterparty": ophis_counterparty,
         "op_period": op_in_period,
         "onhand_prev_by_group": onhand_prev_by_group,
         "onhand_period_by_group": onhand_period_by_group,
@@ -428,6 +478,36 @@ def export_historical_stock(
         houtgoing_rows = list(move_res.get("houtgoing", {}).get("t-list", []))
         stockin_target_rows = list(move_res.get("stockin_target", {}).get("stockin-list", []))
         stockin_all_rows = list(move_res.get("stockin_all", {}).get("stockin-list", []))
+
+        # 5. Tarik tabel mentah l-besthis & l-ophis dengan saringan baris langsung di Java ResultSet (hemat heap, bebas OOM)
+        besthis_filter: dict[str, Any] = {
+            "date_from": {"anf-best-dat": prev_from},
+            "date_to": {"anf-best-dat": date_to},
+        }
+        if store_no > 0:
+            besthis_filter["int_eq"] = {"lager-nr": store_no}
+        besthis_res = _call_cloud_readonly_batch(
+            conn,
+            settings,
+            [("besthis", "dump-l-besthisbl.p", {})],
+            timeout_s=timeout_s,
+            row_filters={"besthis": besthis_filter},
+        )
+        besthis_rows = list(besthis_res.get("besthis", {}).get("t-l-besthis", []))
+
+        ophis_res = _call_cloud_readonly_batch(
+            conn,
+            settings,
+            [("ophis", "dump-l-ophisbl.p", {})],
+            timeout_s=timeout_s,
+            row_filters={
+                "ophis": {
+                    "date_from": {"datum": date_from},
+                    "date_to": {"datum": date_to},
+                }
+            },
+        )
+        ophis_rows = list(ophis_res.get("ophis", {}).get("t-l-ophis", []))
     finally:
         conn.close()
 
@@ -438,6 +518,8 @@ def export_historical_stock(
         stores_rows=stores_rows,
         main_groups_rows=main_groups_rows,
         bestand_rows=bestand_rows,
+        besthis_rows=besthis_rows,
+        ophis_rows=ophis_rows,
         op_rows=op_rows,
         onhand_prev_by_group=onhand_prev_by_group,
         onhand_period_by_group=onhand_period_by_group,

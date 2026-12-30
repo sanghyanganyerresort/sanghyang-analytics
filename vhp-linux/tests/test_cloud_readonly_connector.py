@@ -733,8 +733,12 @@ def test_historical_stock_export_orchestration_bootstraps_and_validates_contract
     )
     called_procs: list[str] = []
 
-    def fake_batch(conn, settings, calls_spec, *, timeout_s=None, chunk_size=200):
+    captured_filters: dict[str, dict] = {}
+
+    def fake_batch(conn, settings, calls_spec, *, timeout_s=None, chunk_size=200, row_filters=None):
         allowlist = _load_allowlist(conn)
+        if row_filters:
+            captured_filters.update(row_filters)
         out = {}
         for cid, proc_name, vals in calls_spec:
             proc = proc_name.strip().lower()
@@ -751,6 +755,15 @@ def test_historical_stock_export_orchestration_bootstraps_and_validates_contract
                 }
             elif cid == "bestand":
                 out[cid] = {"t-l-bestand": [{"lager-nr": 29, "artnr": 1107782, "anf-best-dat": "2026-12-01", "anz-anf-best": 10.0}]}
+            elif cid == "besthis":
+                out[cid] = {"t-l-besthis": [{"lager-nr": 29, "artnr": 1107782, "anf-best-dat": "2026-11-01", "anz-anf-best": 5.0}]}
+            elif cid == "ophis":
+                out[cid] = {
+                    "t-l-ophis": [
+                        {"lager-nr": 29, "artnr": 1107782, "datum": "2026-11-05", "op-art": 2, "anzahl": 25.0, "lscheinnr": "TR-1"},
+                        {"lager-nr": 1, "artnr": 1107782, "datum": "2026-11-05", "op-art": 4, "anzahl": 25.0, "lscheinnr": "TR-1"},
+                    ]
+                }
             elif cid == "op":
                 out[cid] = {"t-l-op": []}
             elif cid.startswith("oh_"):
@@ -776,9 +789,15 @@ def test_historical_stock_export_orchestration_bootstraps_and_validates_contract
     assert out_gz.is_file()
     parsed = json.loads(gzip.decompress(out_gz.read_bytes()).decode("utf-8"))
     assert parsed["counts"]["bestand_target_rows"] == 1
+    assert parsed["counts"]["besthis_target_rows"] == 1
+    assert parsed["counts"]["ophis_target_rows"] == 1
+    assert parsed["counts"]["ophis_counterparty_rows"] == 1
     assert parsed["counts"]["reconcile_detail_rows"] == 1
-    assert "dump-l-besthisbl.p" not in called_procs
-    assert "dump-l-ophisbl.p" not in called_procs
+    assert captured_filters["besthis"]["int_eq"] == {"lager-nr": 29}
+    assert captured_filters["ophis"]["date_from"] == {"datum": "2026-11-01"}
+    assert captured_filters["ophis"]["date_to"] == {"datum": "2026-11-30"}
+    assert "dump-l-besthisbl.p" in called_procs
+    assert "dump-l-ophisbl.p" in called_procs
     assert "sall-onhandhis-btn-gobl.p" in called_procs
     assert "cr-matreconhisbl.p" in called_procs
     assert "stock-houtgoing-btn-gobl.p" in called_procs

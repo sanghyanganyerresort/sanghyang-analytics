@@ -237,11 +237,14 @@ public final class OpenEdgeDirectRunner {
                         if (paramsSpec == null) {
                             paramsSpec = new ArrayList<>();
                         }
+                        Map<String, Object> rowFilter = callMap.get("row_filter") instanceof Map
+                            ? (Map<String, Object>) callMap.get("row_filter")
+                            : null;
                         Map<String, Object> itemRes = new LinkedHashMap<>();
                         itemRes.put("id", callMap.get("id"));
                         itemRes.put("procedure", proc);
                         try {
-                            Map<String, Object> outs = invokeProcedure(appObj, proc, paramsSpec);
+                            Map<String, Object> outs = invokeProcedure(appObj, proc, paramsSpec, rowFilter);
                             itemRes.put("ok", true);
                             itemRes.put("outputs", outs);
                         } catch (Throwable ex) {
@@ -267,7 +270,10 @@ public final class OpenEdgeDirectRunner {
                     if (paramsSpec == null) {
                         paramsSpec = new ArrayList<>();
                     }
-                    Map<String, Object> outputs = invokeProcedure(appObj, proc, paramsSpec);
+                    Map<String, Object> rowFilter = single.get("row_filter") instanceof Map
+                        ? (Map<String, Object>) single.get("row_filter")
+                        : null;
+                    Map<String, Object> outputs = invokeProcedure(appObj, proc, paramsSpec, rowFilter);
                     Map<String, Object> resp = new LinkedHashMap<>();
                     resp.put("ok", true);
                     resp.put("action", action);
@@ -302,7 +308,8 @@ public final class OpenEdgeDirectRunner {
     private static Map<String, Object> invokeProcedure(
         OpenAppObject appObj,
         String proc,
-        List<Map<String, Object>> paramsSpec
+        List<Map<String, Object>> paramsSpec,
+        Map<String, Object> rowFilter
     ) throws Exception {
         ParamArray paramArray = new ParamArray(paramsSpec.size());
         int[] proTypes = new int[paramsSpec.size()];
@@ -332,7 +339,7 @@ public final class OpenEdgeDirectRunner {
             }
             String name = asString(p.get("name"), "param_" + i);
             Object outVal = paramArray.getOutputParameter(i);
-            outputs.put(name, serializeOutputValue(outVal, proTypes[i]));
+            outputs.put(name, serializeOutputValue(outVal, proTypes[i], rowFilter));
         }
         return outputs;
     }
@@ -536,7 +543,8 @@ public final class OpenEdgeDirectRunner {
         return Parameter.PRO_CHARACTER;
     }
 
-    private static Object serializeOutputValue(Object value, int scalarProType) throws Exception {
+    @SuppressWarnings("unchecked")
+    private static Object serializeOutputValue(Object value, int scalarProType, Map<String, Object> rowFilter) throws Exception {
         if (value == null) {
             return null;
         }
@@ -544,36 +552,122 @@ public final class OpenEdgeDirectRunner {
             ResultSet rs = (ResultSet) value;
             ResultSetMetaData md = rs.getMetaData();
             List<Map<String, Object>> rows = new ArrayList<>();
+            Map<String, Integer> intEqFilters = new LinkedHashMap<>();
+            Map<String, String> dateFromFilters = new LinkedHashMap<>();
+            Map<String, String> dateToFilters = new LinkedHashMap<>();
+            if (rowFilter != null) {
+                Object rawIntEq = rowFilter.get("int_eq");
+                if (rawIntEq instanceof Map) {
+                    for (Map.Entry<?, ?> e : ((Map<?, ?>) rawIntEq).entrySet()) {
+                        Integer iv = toInteger(e.getValue());
+                        if (e.getKey() != null && iv != null) {
+                            intEqFilters.put(String.valueOf(e.getKey()).trim().toLowerCase(Locale.ROOT), iv);
+                        }
+                    }
+                }
+                Object rawDateFrom = rowFilter.get("date_from");
+                if (rawDateFrom instanceof Map) {
+                    for (Map.Entry<?, ?> e : ((Map<?, ?>) rawDateFrom).entrySet()) {
+                        String dv = asString(e.getValue(), "").trim();
+                        if (e.getKey() != null && !dv.isEmpty()) {
+                            dateFromFilters.put(String.valueOf(e.getKey()).trim().toLowerCase(Locale.ROOT), dv);
+                        }
+                    }
+                }
+                Object rawDateTo = rowFilter.get("date_to");
+                if (rawDateTo instanceof Map) {
+                    for (Map.Entry<?, ?> e : ((Map<?, ?>) rawDateTo).entrySet()) {
+                        String dv = asString(e.getValue(), "").trim();
+                        if (e.getKey() != null && !dv.isEmpty()) {
+                            dateToFilters.put(String.valueOf(e.getKey()).trim().toLowerCase(Locale.ROOT), dv);
+                        }
+                    }
+                }
+            }
+            boolean hasFilters = !intEqFilters.isEmpty() || !dateFromFilters.isEmpty() || !dateToFilters.isEmpty();
+
             if (md instanceof ProResultSetMetaData) {
                 ProResultSetMetaData pmd = (ProResultSetMetaData) md;
                 int fieldCount = pmd.getFieldCount();
+                String[] fnames = new String[fieldCount];
+                int[] extents = new int[fieldCount];
+                int[] proTypes = new int[fieldCount];
+                int[] colStarts = new int[fieldCount];
+                Integer[] eqTargets = new Integer[fieldCount];
+                String[] dtFroms = new String[fieldCount];
+                String[] dtTos = new String[fieldCount];
+                int cpos = 1;
+                for (int f = 0; f < fieldCount; f++) {
+                    fnames[f] = pmd.getFieldName(f + 1);
+                    extents[f] = pmd.getFieldExtent(f + 1);
+                    proTypes[f] = pmd.getFieldProType(f + 1);
+                    colStarts[f] = cpos;
+                    cpos += (extents[f] > 0 ? extents[f] : 1);
+                    if (hasFilters && extents[f] == 0) {
+                        String lk = fnames[f].trim().toLowerCase(Locale.ROOT);
+                        eqTargets[f] = intEqFilters.get(lk);
+                        dtFroms[f] = dateFromFilters.get(lk);
+                        dtTos[f] = dateToFilters.get(lk);
+                    }
+                }
                 while (rs.next()) {
-                    Map<String, Object> row = new LinkedHashMap<>();
-                    int colIdx = 1;
-                    for (int f = 1; f <= fieldCount; f++) {
-                        String fname = pmd.getFieldName(f);
-                        int extent = pmd.getFieldExtent(f);
-                        int proType = pmd.getFieldProType(f);
-                        if (extent > 0) {
-                            List<Object> arr = new ArrayList<>(extent);
-                            for (int e = 0; e < extent; e++) {
-                                arr.add(serializeScalar(rs.getObject(colIdx++), proType));
+                    if (hasFilters) {
+                        boolean keep = true;
+                        for (int f = 0; f < fieldCount && keep; f++) {
+                            if (eqTargets[f] != null) {
+                                Integer iv = toInteger(rs.getObject(colStarts[f]));
+                                if (iv == null || !iv.equals(eqTargets[f])) {
+                                    keep = false;
+                                }
                             }
-                            row.put(fname, arr);
+                            if (keep && (dtFroms[f] != null || dtTos[f] != null)) {
+                                Object dObj = serializeScalar(rs.getObject(colStarts[f]), proTypes[f]);
+                                String ds = dObj == null ? "" : String.valueOf(dObj);
+                                if (ds.length() > 10) {
+                                    ds = ds.substring(0, 10);
+                                }
+                                if (ds.length() < 10) {
+                                    keep = false;
+                                } else {
+                                    if (dtFroms[f] != null && ds.compareTo(dtFroms[f]) < 0) {
+                                        keep = false;
+                                    }
+                                    if (keep && dtTos[f] != null && ds.compareTo(dtTos[f]) > 0) {
+                                        keep = false;
+                                    }
+                                }
+                            }
+                        }
+                        if (!keep) {
+                            continue;
+                        }
+                    }
+                    Map<String, Object> row = new LinkedHashMap<>();
+                    for (int f = 0; f < fieldCount; f++) {
+                        int colIdx = colStarts[f];
+                        if (extents[f] > 0) {
+                            List<Object> arr = new ArrayList<>(extents[f]);
+                            for (int e = 0; e < extents[f]; e++) {
+                                arr.add(serializeScalar(rs.getObject(colIdx + e), proTypes[f]));
+                            }
+                            row.put(fnames[f], arr);
                         } else {
-                            row.put(fname, serializeScalar(rs.getObject(colIdx++), proType));
+                            row.put(fnames[f], serializeScalar(rs.getObject(colIdx), proTypes[f]));
                         }
                     }
                     rows.add(row);
                 }
             } else {
                 int cols = md.getColumnCount();
+                String[] colNames = new String[cols];
+                for (int i = 0; i < cols; i++) {
+                    colNames[i] = md.getColumnName(i + 1);
+                }
                 while (rs.next()) {
                     Map<String, Object> row = new LinkedHashMap<>();
-                    for (int i = 1; i <= cols; i++) {
-                        String colName = md.getColumnName(i);
-                        Object cell = rs.getObject(i);
-                        row.put(colName, serializeScalar(cell, Parameter.PRO_CHARACTER));
+                    for (int i = 0; i < cols; i++) {
+                        Object cell = rs.getObject(i + 1);
+                        row.put(colNames[i], serializeScalar(cell, Parameter.PRO_CHARACTER));
                     }
                     rows.add(row);
                 }

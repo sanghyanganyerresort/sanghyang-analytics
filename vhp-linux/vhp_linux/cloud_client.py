@@ -449,9 +449,14 @@ def run_java_bridge(settings: Settings, payload: dict[str, Any], timeout_s: int 
         main_class = "OpenEdgeReadOnlyBridge"
 
     raw_in = json.dumps(payload, ensure_ascii=False)
+    cmd = [java_bin, "-Dfile.encoding=UTF-8"]
+    raw_heap = os.environ.get("VHP_JAVA_MAX_HEAP", "").strip()
+    if raw_heap and re.fullmatch(r"[1-9][0-9]{0,4}[mMgG]", raw_heap):
+        cmd.append(f"-Xmx{raw_heap}")
+    cmd.extend(["-cp", cp_arg, main_class])
     try:
         proc = subprocess.run(
-            [java_bin, "-Dfile.encoding=UTF-8", "-cp", cp_arg, main_class],
+            cmd,
             input=raw_in,
             capture_output=True,
             text=True,
@@ -1175,12 +1180,14 @@ def _call_cloud_readonly_batch(
     *,
     timeout_s: int | None = None,
     chunk_size: int = 200,
+    row_filters: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Menjalankan sekumpulan panggilan read-*bl.p secara terpotong aman dalam sesi OpenAppObject (ketat allowlist)."""
     if not calls_spec:
         return {}
     allowlist = _load_allowlist(conn)
     payload_calls: list[dict[str, Any]] = []
+    filters_by_id = row_filters or {}
     for cid, proc_name, vals in calls_spec:
         proc = proc_name.strip().lower()
         if is_blocked_write_risk_proc(proc):
@@ -1191,13 +1198,14 @@ def _call_cloud_readonly_batch(
             raise ForbiddenError(f"Prosedur '{proc_name}' ditolak pada batch baca-saja.")
         if allowlist and proc not in allowlist:
             raise ForbiddenError(f"Prosedur '{proc}' tidak ditemukan di allowlist baca-saja BL/vhpbl.pl.")
-        payload_calls.append(
-            {
-                "id": cid,
-                "procedure": proc,
-                "params": _build_params_payload(conn, proc, input_values=vals),
-            }
-        )
+        call_entry: dict[str, Any] = {
+            "id": cid,
+            "procedure": proc,
+            "params": _build_params_payload(conn, proc, input_values=vals),
+        }
+        if cid in filters_by_id and isinstance(filters_by_id[cid], dict):
+            call_entry["row_filter"] = filters_by_id[cid]
+        payload_calls.append(call_entry)
 
     step = max(1, chunk_size)
     by_id: dict[str, dict[str, Any]] = {}
