@@ -237,6 +237,8 @@ test("Migrasi 0141 RLS, migrasi in-place owner -> direksi (Kasus 1), penghapusan
     const allowedDenyGuardFns = new Set([
       "_can_access_settings",
       "_can_access_data_sheet_store",
+      "_canonical_app_username",
+      "_default_department_label",
       "open_web_stock_months_batch",
       "upsert_web_stock_item",
     ]);
@@ -254,6 +256,13 @@ test("Migrasi 0141 RLS, migrasi in-place owner -> direksi (Kasus 1), penghapusan
       [],
       `tidak boleh ada fungsi pemberi peran/hak yang menyebut literal 'owner': ${JSON.stringify(unexpectedOwnerFns)}`,
     );
+    const [ownerGuardOut] = await db.$queryRaw<{ canon: string | null; dept: string | null; store: boolean }[]>`
+      SELECT
+        public._canonical_app_username('owner@sanghyang-analytics.local') AS canon,
+        public._default_department_label('owner') AS dept,
+        public._can_access_data_sheet_store('owner', 'hk') AS store
+    `;
+    assert.deepEqual(ownerGuardOut, { canon: null, dept: null, store: false });
 
     const leftoverPolicies = await db.$queryRaw<{ tablename: string; policyname: string }[]>`
       SELECT tablename, policyname

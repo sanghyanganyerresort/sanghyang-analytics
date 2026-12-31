@@ -8,6 +8,7 @@ import { STAFF_ACCESS } from "../../src/lib/auth/capabilities";
 const db = new PrismaClient();
 const ROLLBACK_SENTINEL = "TEST_ROLLBACK_SENTINEL_0143";
 const MIGRATION_0143 = join(process.cwd(), "supabase/migrations/0143_profiles_department_label.sql");
+const MIGRATION_0144 = join(process.cwd(), "supabase/migrations/0144_romi_bar_dbc_access.sql");
 
 type TxClient = Omit<PrismaClient, "$connect" | "$disconnect" | "$on" | "$transaction" | "$use" | "$extends">;
 
@@ -121,14 +122,17 @@ async function runInRollback(fn: (tx: TxClient) => Promise<void>): Promise<void>
   }
 }
 
-test("Migrasi 0143 idempoten, mengisi amy='Cost Control', menolak akun bayangan/UUID, mempertahankan historis nonaktif, dan melindungi kolom profiles lewat trigger", async () => {
-  const statements = splitSqlStatements(readFileSync(MIGRATION_0143, "utf8"));
-  assert.ok(statements.length > 5, "0143 harus memiliki beberapa pernyataan SQL valid");
+test("Migrasi 0143 + 0144 idempoten, mengisi amy='Cost Control' & romi='SPA, D'Bar & DBC', membuka romi (spa/bar/dbc), menolak akun pensiun/bayangan/UUID, dan melindungi kolom profiles lewat trigger", async () => {
+  const statements0143 = splitSqlStatements(readFileSync(MIGRATION_0143, "utf8"));
+  const statements0144 = splitSqlStatements(readFileSync(MIGRATION_0144, "utf8"));
+  assert.ok(statements0143.length > 5, "0143 harus memiliki beberapa pernyataan SQL valid");
+  assert.ok(statements0144.length >= 6, "0144 harus memiliki beberapa pernyataan SQL valid");
 
   await runInRollback(async (tx) => {
-    // 1. Jalankan migrasi 0143 dua kali berturut-turut (uji idempotensi penuh)
-    await execStatements(tx, statements);
-    await execStatements(tx, statements);
+    // 1. Jalankan migrasi 0143 diikuti 0144 dua kali berturut-turut (uji idempotensi penuh)
+    await execStatements(tx, statements0143);
+    await execStatements(tx, statements0144);
+    await execStatements(tx, statements0144);
 
     // 2. Pastikan seluruh 5 fungsi 0143 mengunci search_path="" dan privilege minimum
     const fnConfigs = await tx.$queryRawUnsafe<Array<{ proname: string; proconfig: string[] | null }>>(`
@@ -182,6 +186,78 @@ test("Migrasi 0143 idempoten, mengisi amy='Cost Control', menolak akun bayangan/
       );
       assert.equal(row?.dept, access.departmentLabel, `SQL _default_department_label(${username})`);
     }
+
+    // 3b. Verifikasi akses gudang romi (spa, bar, dbc) & penolakan ketat gudang lain + akun pensiun (kukuh/owner)
+    const [storeChecks] = await tx.$queryRawUnsafe<
+      Array<{
+        romi_spa: boolean;
+        romi_bar: boolean;
+        romi_dbc: boolean;
+        romi_main: boolean;
+        romi_hk: boolean;
+        romi_dml: boolean;
+        meli_bar: boolean;
+        meli_dbc: boolean;
+        supomo_dbc: boolean;
+        vino_bar: boolean;
+        kukuh_hk: boolean;
+        kukuh_dml: boolean;
+        owner_hk: boolean;
+      }>
+    >(`
+      SELECT
+        public._can_access_data_sheet_store('romi', 'spa') AS romi_spa,
+        public._can_access_data_sheet_store('romi', 'bar') AS romi_bar,
+        public._can_access_data_sheet_store('romi', 'dbc') AS romi_dbc,
+        public._can_access_data_sheet_store('romi', 'main') AS romi_main,
+        public._can_access_data_sheet_store('romi', 'hk') AS romi_hk,
+        public._can_access_data_sheet_store('romi', 'dml') AS romi_dml,
+        public._can_access_data_sheet_store('meli', 'bar') AS meli_bar,
+        public._can_access_data_sheet_store('meli', 'dbc') AS meli_dbc,
+        public._can_access_data_sheet_store('supomo', 'dbc') AS supomo_dbc,
+        public._can_access_data_sheet_store('vino', 'bar') AS vino_bar,
+        public._can_access_data_sheet_store('kukuh', 'hk') AS kukuh_hk,
+        public._can_access_data_sheet_store('kukuh', 'dml') AS kukuh_dml,
+        public._can_access_data_sheet_store('owner', 'hk') AS owner_hk
+    `);
+    assert.deepEqual(storeChecks, {
+      romi_spa: true,
+      romi_bar: true,
+      romi_dbc: true,
+      romi_main: false,
+      romi_hk: false,
+      romi_dml: false,
+      meli_bar: false,
+      meli_dbc: false,
+      supomo_dbc: false,
+      vino_bar: false,
+      kukuh_hk: false,
+      kukuh_dml: false,
+      owner_hk: false,
+    });
+
+    // 3c. Uji UPDATE public.profiles pada baris romi nyata: 'SPA' -> "SPA, D'Bar & DBC", tapi label kustom tidak ditimpa
+    const romiUid = "22222222-2222-4222-8222-222222222296";
+    await tx.$executeRawUnsafe(
+      `INSERT INTO auth.users (id, email) VALUES ($1::uuid, 'romi@sanghyang-analytics.local') ON CONFLICT (id) DO NOTHING`,
+      romiUid,
+    );
+    await tx.$executeRawUnsafe(`UPDATE public.profiles SET department = 'SPA' WHERE id = $1::uuid`, romiUid);
+    await execStatements(tx, statements0144);
+    const [romiAfter] = await tx.$queryRawUnsafe<Array<{ department: string | null }>>(
+      `SELECT department FROM public.profiles WHERE id = $1::uuid`,
+      romiUid,
+    );
+    assert.equal(romiAfter?.department, "SPA, D'Bar & DBC");
+
+    await tx.$executeRawUnsafe(`UPDATE public.profiles SET department = 'SPA Khusus' WHERE id = $1::uuid`, romiUid);
+    await execStatements(tx, statements0144);
+    const [romiCustom] = await tx.$queryRawUnsafe<Array<{ department: string | null }>>(
+      `SELECT department FROM public.profiles WHERE id = $1::uuid`,
+      romiUid,
+    );
+    assert.equal(romiCustom?.department, "SPA Khusus", "0144 tidak boleh menimpa label departemen kustom");
+    await tx.$executeRawUnsafe(`UPDATE public.profiles SET department = 'SPA, D''Bar & DBC' WHERE id = $1::uuid`, romiUid);
 
     // 4. Pastikan backfill mengisi `amy` = 'Cost Control' pada public.profiles
     const [amyRow] = await tx.$queryRawUnsafe<Array<{ department: string | null; property_id: string | null }>>(

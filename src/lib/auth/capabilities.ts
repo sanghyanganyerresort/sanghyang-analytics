@@ -123,7 +123,7 @@ export interface StaffAccess {
    */
   allOutgoingNotifications?: boolean;
   /**
-   * Label departemen / peran resmi akun (sinkron 1:1 dengan `public._default_department_label` di migrasi `0143`
+   * Label departemen / peran resmi akun (sinkron 1:1 dengan `public._default_department_label` di migrasi `0144`
    * dan kolom `public.profiles.department`, diuji otomatis oleh `staff-access-parity.test.ts`).
    */
   departmentLabel: string;
@@ -132,7 +132,7 @@ export interface StaffAccess {
 /**
  * Satu-satunya sumber hak akses per username. Fungsi `_can_access_data_sheet_store`, `_is_data_sheets_only_user`,
  * `_is_strict_data_sheets_only_user`, `_can_edit_data_sheets`, `_can_access_settings`, `_default_department_label`,
- * dan `_eng_access('create_wo')` di migrasi terbaru (`0120`..`0143`) harus sama persis; `staff-access-parity.test.ts`
+ * dan `_eng_access('create_wo')` di migrasi terbaru (`0120`..`0144`) harus sama persis; `staff-access-parity.test.ts`
  * membandingkan keduanya.
  * Username yang tidak tercantum tetap mendapat perilaku bawaan sebelum peta ini ada (staf biasa, semua gudang, Pengaturan hanya bila role admin).
  */
@@ -165,7 +165,7 @@ export const STAFF_ACCESS: ReadonlyMap<string, StaffAccess> = new Map<string, St
   ["dewa", { tier: "department", stores: ["bistro", "banquet"], departmentLabel: "Bistro & Banquet" }],
   ["yudi", { tier: "department", stores: ["main"], allOutgoingNotifications: true, departmentLabel: "Main Store" }],
   ["meli", { tier: "department", stores: ["spa"], displayName: "Meli Indriani", departmentLabel: "SPA" }],
-  ["romi", { tier: "department", stores: ["spa"], departmentLabel: "SPA" }],
+  ["romi", { tier: "department", stores: ["spa", "bar", "dbc"], departmentLabel: "SPA, D'Bar & DBC" }],
   ["andri", { tier: "department", stores: ["security"], departmentLabel: "Security" }],
   ["fo", { tier: "department", stores: ["front_office"], departmentLabel: "Front Office" }],
   ["liani", { tier: "department", stores: ["hrd"], departmentLabel: "HRD" }],

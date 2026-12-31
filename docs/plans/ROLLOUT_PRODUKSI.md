@@ -2020,3 +2020,28 @@ Atas permintaan pemilik untuk menyediakan akun `GM` (`gm@sanghyang-analytics.loc
 - `DROP TRIGGER IF EXISTS trg_protect_profile_privileged_columns ON public.profiles;`
 - `DROP FUNCTION IF EXISTS public._protect_profile_privileged_columns();`
 - Kembalikan `public.handle_new_auth_user()` ke definisi `0000_core_foundation.sql`, hapus `public._default_department_label(text)` dan `public._canonical_app_username(text)`, lalu (opsional, setelah seluruh aplikasi berhenti membacanya) `ALTER TABLE public.profiles DROP COLUMN IF EXISTS department;` dan hapus entri `0143_profiles_department_label` dari `supabase_migrations.schema_migrations` diikuti `NOTIFY pgrst, 'reload schema';`.
+
+---
+
+## Rollout 30 Desember 2026: Perluasan Akses Daily Inventory Pengguna `romi` ke d'Bar & DBC (`0144`)
+
+### 1. Ringkasan Perubahan
+- **Migrasi baru (idempoten, tanpa waktu henti):** `supabase/migrations/0144_romi_bar_dbc_access.sql`
+  - Memperbarui `public._can_access_data_sheet_store(text, text)` agar cabang `'romi'` mengizinkan `'spa'`, `'bar'`, dan `'dbc'` (tetap menolak seluruh gudang lain, `dml`, email eksternal `@`, UUID, `'owner'`, dan `'kukuh'`).
+  - Memperbarui `public._default_department_label(text)` untuk `'romi'` menjadi `'SPA, D''Bar & DBC'` serta menyinkronkan kolom `public.profiles.department` (dan `updated_at`) milik `romi@sanghyang-analytics.local` bila masih kosong atau bernilai `'SPA'` (case-insensitive).
+- **Aplikasi (`src/lib/auth/capabilities.ts`):** memperbarui `STAFF_ACCESS.romi` ke `stores: ["spa", "bar", "dbc"]` dan `departmentLabel: "SPA, D'Bar & DBC"`, sehingga tab **d'Bar Store**, **Dragon Beach Club (DBC)**, dan **Spa** beserta notifikasi lonceng Outgoing ketiganya tampil otomatis di `/data-sheets`.
+
+### 2. Verifikasi Baca-Saja Pasca-Migrasi di Produksi
+```sql
+SELECT
+  public._can_access_data_sheet_store('romi', 'spa') AS romi_spa,
+  public._can_access_data_sheet_store('romi', 'bar') AS romi_bar,
+  public._can_access_data_sheet_store('romi', 'dbc') AS romi_dbc,
+  public._can_access_data_sheet_store('romi', 'main') AS romi_main,
+  public._can_access_data_sheet_store('romi', 'dml') AS romi_dml,
+  public._default_department_label('romi') AS romi_dept;
+-- Harapan: true, true, true, false, false, 'SPA, D''Bar & DBC'
+```
+
+### 3. Rencana Rollback (Hanya Atas Keputusan Pemilik)
+- Kembalikan cabang `'romi'` pada `public._can_access_data_sheet_store(text, text)` ke `return p_store in ('spa');`, kembalikan `public._default_department_label('romi')` ke `'SPA'`, jalankan `UPDATE public.profiles p SET department = 'SPA' FROM auth.users u WHERE p.id = u.id AND public._canonical_app_username(u.email) = 'romi';`, lalu hapus entri `0144_romi_bar_dbc_access` dari `supabase_migrations.schema_migrations` diikuti `NOTIFY pgrst, 'reload schema';`.

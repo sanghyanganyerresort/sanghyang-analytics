@@ -808,7 +808,7 @@ describe("peta akses staf yang disetujui pemilik (11 Des 2026)", () => {
     dewa: ["bistro", "banquet"],
     yudi: ["main"],
     meli: ["spa"],
-    romi: ["spa"],
+    romi: ["spa", "bar", "dbc"],
     andri: ["security"],
     fo: ["front_office"],
     liani: ["hrd"],
@@ -1420,7 +1420,7 @@ describe("notifikasi Outgoing lintas departemen khusus yudi & gita (hanya loncen
       ["lantita", ["bistro", "banquet"]],
       ["dewa", ["bistro", "banquet"]],
       ["meli", ["spa"]],
-      ["romi", ["spa"]],
+      ["romi", ["spa", "bar", "dbc"]],
       ["andri", ["security"]],
       ["fo", ["front_office"]],
       ["liani", ["hrd"]],
@@ -1497,6 +1497,8 @@ describe("notifikasi Outgoing lintas departemen khusus yudi & gita (hanya loncen
     expect(departmentLabelForUser("direksi")).toBe("Direksi");
     expect(departmentLabelForUser("devita")).toBe("Housekeeping (HK), Laundry & Engineering");
     expect(departmentLabelForUser("lantita")).toBe("Bistro & Banquet");
+    expect(departmentLabelForUser("romi")).toBe("SPA, D'Bar & DBC");
+    expect(departmentLabelForUser("romi@sanghyang-analytics.local")).toBe("SPA, D'Bar & DBC");
 
     // Setiap akun pada STAFF_ACCESS wajib punya departmentLabel non-kosong
     for (const [username, access] of STAFF_ACCESS) {

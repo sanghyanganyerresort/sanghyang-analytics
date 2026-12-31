@@ -230,16 +230,47 @@ test("Migrasi 0136 RLS, akun, dan constraint: username kukuh dan departemen AUDI
       mr_auditor_cnt: 0,
     });
 
-    // 3. Tidak ada fungsi atau CHECK constraint di schema public yang masih menyebut kukuh atau AUDITOR
-    const leftoverFns = await db.$queryRaw<{ proname: string }[]>`
+    // 3. Tidak ada fungsi yang menyebut AUDITOR, dan hanya fungsi deny-guard fail-closed
+    //    (yang secara eksplisit menolak 'kukuh') yang boleh menyebut literal 'kukuh'
+    const allowedKukuhDenyGuardFns = new Set([
+      "_canonical_app_username",
+      "_default_department_label",
+      "_can_access_data_sheet_store",
+    ]);
+    const auditorFns = await db.$queryRaw<{ proname: string }[]>`
       SELECT p.proname
       FROM pg_proc p
       JOIN pg_namespace n ON n.oid = p.pronamespace
       WHERE n.nspname = 'public'
         AND p.prokind IN ('f', 'p')
-        AND (pg_get_functiondef(p.oid) ILIKE '%kukuh%' OR pg_get_functiondef(p.oid) ILIKE '%AUDITOR%')
+        AND pg_get_functiondef(p.oid) ILIKE '%AUDITOR%'
     `;
-    assert.deepEqual(leftoverFns, [], "tidak boleh ada fungsi public yang masih menyebut kukuh atau AUDITOR");
+    assert.deepEqual(auditorFns, [], "tidak boleh ada fungsi public yang masih menyebut AUDITOR");
+
+    const kukuhFns = await db.$queryRaw<{ proname: string }[]>`
+      SELECT p.proname
+      FROM pg_proc p
+      JOIN pg_namespace n ON n.oid = p.pronamespace
+      WHERE n.nspname = 'public'
+        AND p.prokind IN ('f', 'p')
+        AND pg_get_functiondef(p.oid) ILIKE '%kukuh%'
+    `;
+    const unexpectedKukuhFns = kukuhFns.filter((r) => !allowedKukuhDenyGuardFns.has(r.proname));
+    assert.deepEqual(
+      unexpectedKukuhFns,
+      [],
+      `tidak boleh ada fungsi pemberi hak/peran yang masih menyebut kukuh: ${JSON.stringify(unexpectedKukuhFns)}`,
+    );
+    const [kukuhGuardOut] = await db.$queryRaw<
+      { canon: string | null; dept: string | null; store_hk: boolean; store_dml: boolean }[]
+    >`
+      SELECT
+        public._canonical_app_username('kukuh@sanghyang-analytics.local') AS canon,
+        public._default_department_label('kukuh') AS dept,
+        public._can_access_data_sheet_store('kukuh', 'hk') AS store_hk,
+        public._can_access_data_sheet_store('kukuh', 'dml') AS store_dml
+    `;
+    assert.deepEqual(kukuhGuardOut, { canon: null, dept: null, store_hk: false, store_dml: false });
 
     const leftoverConstraints = await db.$queryRaw<{ conname: string }[]>`
       SELECT c.conname

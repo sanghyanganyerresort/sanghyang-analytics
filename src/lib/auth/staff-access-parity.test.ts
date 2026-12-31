@@ -333,7 +333,7 @@ describe("STAFF_ACCESS sama dengan definisi terakhir di supabase/migrations", ()
     const storeBody = functionBody("_can_access_data_sheet_store");
     expect(storeBody).toContain("position('@' in v_u) > 0");
     expect(storeBody).toContain("v_u ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'");
-    expect(storeBody).toContain("v_u = 'owner'");
+    expect(storeBody).toContain("v_u in ('owner', 'kukuh')");
 
     // Paritas penolakan email eksternal, UUID fallback, dan username pensiun di TypeScript
     for (const blocked of [
@@ -374,6 +374,16 @@ describe("STAFF_ACCESS sama dengan definisi terakhir di supabase/migrations", ()
     expect(sqlDepartments.get("supomo")).toBe("D'Bar");
     expect(sqlDepartments.get("vino")).toBe("DBC");
     expect(sqlDepartments.get("fadli")).toBe("DBC");
+    expect(sqlDepartments.get("romi")).toBe("SPA, D'Bar & DBC");
+
+    // Verifikasi ekspansi akses romi (spa, bar, dbc) dan deny-guard kukuh/owner pada migrasi 0144
+    const sql0144 = readFileSync(join(MIGRATION_DIR, "0144_romi_bar_dbc_access.sql"), "utf8");
+    expect(sql0144).toContain("when 'romi' then return p_store in ('spa', 'bar', 'dbc');");
+    expect(sql0144).toContain("when 'romi' then return 'SPA, D''Bar & DBC';");
+    expect(sql0144).toContain("v_u in ('owner', 'kukuh')");
+    expect(sql0144).toContain("set local lock_timeout = '5s';");
+    expect(sql0144).toMatch(/revoke all on function public\._can_access_data_sheet_store\(text, text\) from public, anon;/i);
+    expect(sql0144).toMatch(/revoke all on function public\._default_department_label\(text\) from public, anon;/i);
 
     expect(sql0143).toMatch(
       /revoke all on function public\.list_property_user_departments\(uuid\) from public, anon, authenticated;/i,

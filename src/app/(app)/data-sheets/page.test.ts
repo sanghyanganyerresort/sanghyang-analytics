@@ -1870,18 +1870,54 @@ describe("DataSheetsPage and SheetsDashboardTabs query tab sync", () => {
       ALL_DATA_SHEET_STOCK_STORES,
     );
 
-    // 3. Departemen lain (dian, supomo, devita, farhan) TETAP hanya menerima notifikasi gudang sendiri
+    // 3. Departemen lain (dian, supomo, devita, farhan, romi) TETAP hanya menerima notifikasi gudang sendiri
     for (const [username, ownStores] of [
       ["dian", ["kitchen"]],
       ["supomo", ["bar"]],
       ["devita", ["hk", "laundry", "eng"]],
       ["farhan", ["eng"]],
+      ["romi", ["spa", "bar", "dbc"]],
     ] as const) {
       mockHkItems.getOutgoingDay1To8DiscrepanciesForProperty.mockClear();
       authRuntime.user = { id: `u-${username}`, role: "staff", propertyId: "prop-1", username };
       await DataSheetsPage({ searchParams: Promise.resolve({}) });
       const passedStores = mockHkItems.getOutgoingDay1To8DiscrepanciesForProperty.mock.calls[0]?.[2];
       expect(passedStores, `${username} isolated notif stores`).toEqual(ownStores);
+    }
+  });
+
+  it("membuka tepat 3 gudang (d'Bar, DBC, Spa) bagi akun romi tanpa DML/CHECK COGS/OUT Kasir & COGS/edit riwayat", async () => {
+    mockHkItems.getHkItemsCalls = [];
+    mockHkItems.getOutgoingDay1To8DiscrepanciesForProperty.mockClear();
+    authRuntime.user = { id: "u-romi", role: "staff", propertyId: "prop-1", username: "romi" };
+
+    const treeDefault = await DataSheetsPage({ searchParams: Promise.resolve({}) });
+    const [tabsDefault] = findElements(treeDefault, (el) => el.type === SheetsDashboardTabs);
+    expect(tabsDefault).toBeDefined();
+    expect(tabsDefault.props.allowedWebStores).toEqual(["spa", "bar", "dbc"]);
+    expect((tabsDefault.props.stores as { id: string }[]).map((s) => s.id)).toEqual(["bar", "dbc", "spa"]);
+    expect(tabsDefault.props.initialTab).toBe("bar");
+    expect(tabsDefault.props.allowHk).toBe(false);
+    expect(tabsDefault.props.allowDml).toBe(false);
+    expect(tabsDefault.props.allowCheckCogs).toBe(false);
+    expect(tabsDefault.props.allowMasterCatalog).toBe(false);
+    expect(tabsDefault.props.allowOutCogs).toBe(false);
+    expect(tabsDefault.props.allowManualMenuCogs).toBe(false);
+    expect(tabsDefault.props.canEdit).toBe(false);
+    expect(mockHkItems.getHkItemsCalls).toEqual(["bar", "dbc", "spa"]);
+    expect(mockHkItems.getOutgoingDay1To8DiscrepanciesForProperty.mock.calls[0]?.[2]).toEqual(["spa", "bar", "dbc"]);
+
+    // Tab diizinkan (?tab=spa, ?tab=dbc) diterima; tab terlarang (?tab=dml, ?tab=main, ?tab=out-cogs) fallback ke bar
+    for (const [requested, expected] of [
+      ["spa", "spa"],
+      ["dbc", "dbc"],
+      ["dml", "bar"],
+      ["main", "bar"],
+      ["out-cogs", "bar"],
+    ] as const) {
+      const tree = await DataSheetsPage({ searchParams: Promise.resolve({ tab: requested }) });
+      const [tabs] = findElements(tree, (el) => el.type === SheetsDashboardTabs);
+      expect(tabs?.props.initialTab, `?tab=${requested}`).toBe(expected);
     }
   });
 });
