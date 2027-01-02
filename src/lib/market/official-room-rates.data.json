@@ -5,7 +5,7 @@
   "sourceLabel": "Situs resmi sanghyang.com/book",
   "sourceMethod": "Booking engine resmi hotel (Exely) lewat Exely Connect Search API kanal metasearch hotel: harga per malam termasuk pajak, rate plan termurah per tipe kamar, tanpa diskon member",
   "bookUrl": "https://sanghyang.com/book",
-  "observedAt": "2026-12-27T16:12:10.573Z",
+  "observedAt": "2027-01-02T09:53:34.164Z",
   "request": {
     "api": "Exely Connect Search API",
     "contentPath": "/api/content/v1/properties/{EXELY_PROPERTY_ID}?languageCode=en",
@@ -13,9 +13,9 @@
     "adults": 2,
     "childAges": [],
     "nights": 1,
-    "checkInWeekday": "2026-12-29",
-    "checkInWeekend": "2027-01-02",
-    "datesFrom": "lib/market/resort-room-rates.data.json (capturedAt 2026-12-27 23:09 WIB)"
+    "checkInWeekday": "2027-01-05",
+    "checkInWeekend": "2027-01-09",
+    "datesFrom": "lib/market/resort-room-rates.data.json (capturedAt 2027-01-02 16:50 WIB)"
   },
   "hotels": [
     {
@@ -27,28 +27,28 @@
           "engineRoomName": "Sanghyang Deluxe",
           "engineRoomTypeId": "5004758",
           "weekday": {
-            "checkIn": "2026-12-29",
-            "checkOut": "2026-12-30",
-            "price": 1200000,
+            "checkIn": "2027-01-05",
+            "checkOut": "2027-01-06",
+            "price": 665000,
             "breakfastIncluded": true,
             "ratePlan": "Room Breakfast",
             "ratePlanId": "10005437",
             "mealPlanCode": "BreakFast",
-            "roomsLeft": 3,
+            "roomsLeft": 5,
             "unavailableReason": null,
-            "sourceUrl": "https://sanghyang.com/book?hotel_id=500776&tl-cur=IDR&tl-adults=2&tl-children-age=&tl-room=5004758&tl-offer=10005437&tl-nights=1&tl-date=2026-12-29"
+            "sourceUrl": "https://sanghyang.com/book?hotel_id=500776&tl-cur=IDR&tl-adults=2&tl-children-age=&tl-room=5004758&tl-offer=10005437&tl-nights=1&tl-date=2027-01-05"
           },
           "weekend": {
-            "checkIn": "2027-01-02",
-            "checkOut": "2027-01-03",
-            "price": 1800000,
+            "checkIn": "2027-01-09",
+            "checkOut": "2027-01-10",
+            "price": 1140000,
             "breakfastIncluded": true,
             "ratePlan": "Room Breakfast",
             "ratePlanId": "10005437",
             "mealPlanCode": "BreakFast",
-            "roomsLeft": 4,
+            "roomsLeft": 5,
             "unavailableReason": null,
-            "sourceUrl": "https://sanghyang.com/book?hotel_id=500776&tl-cur=IDR&tl-adults=2&tl-children-age=&tl-room=5004758&tl-offer=10005437&tl-nights=1&tl-date=2027-01-02"
+            "sourceUrl": "https://sanghyang.com/book?hotel_id=500776&tl-cur=IDR&tl-adults=2&tl-children-age=&tl-room=5004758&tl-offer=10005437&tl-nights=1&tl-date=2027-01-09"
           }
         },
         {
@@ -56,28 +56,28 @@
           "engineRoomName": "Sanghyang Suite",
           "engineRoomTypeId": "5004782",
           "weekday": {
-            "checkIn": "2026-12-29",
-            "checkOut": "2026-12-30",
-            "price": 1500000,
+            "checkIn": "2027-01-05",
+            "checkOut": "2027-01-06",
+            "price": 855000,
             "breakfastIncluded": true,
             "ratePlan": "Room Breakfast",
             "ratePlanId": "10005437",
             "mealPlanCode": "BreakFast",
             "roomsLeft": 1,
             "unavailableReason": null,
-            "sourceUrl": "https://sanghyang.com/book?hotel_id=500776&tl-cur=IDR&tl-adults=2&tl-children-age=&tl-room=5004782&tl-offer=10005437&tl-nights=1&tl-date=2026-12-29"
+            "sourceUrl": "https://sanghyang.com/book?hotel_id=500776&tl-cur=IDR&tl-adults=2&tl-children-age=&tl-room=5004782&tl-offer=10005437&tl-nights=1&tl-date=2027-01-05"
           },
           "weekend": {
-            "checkIn": "2027-01-02",
-            "checkOut": "2027-01-03",
-            "price": null,
-            "breakfastIncluded": null,
-            "ratePlan": null,
-            "ratePlanId": null,
-            "mealPlanCode": null,
-            "roomsLeft": null,
-            "unavailableReason": "Tidak ditawarkan booking engine untuk check-in 2027-01-02, 1 malam, 2 dewasa (kamar habis atau tidak dijual untuk tanggal itu)",
-            "sourceUrl": "https://sanghyang.com/book?hotel_id=500776&tl-cur=IDR&tl-adults=2&tl-children-age=&tl-nights=1&tl-date=2027-01-02"
+            "checkIn": "2027-01-09",
+            "checkOut": "2027-01-10",
+            "price": 1425000,
+            "breakfastIncluded": true,
+            "ratePlan": "Room Breakfast",
+            "ratePlanId": "10005437",
+            "mealPlanCode": "BreakFast",
+            "roomsLeft": 1,
+            "unavailableReason": null,
+            "sourceUrl": "https://sanghyang.com/book?hotel_id=500776&tl-cur=IDR&tl-adults=2&tl-children-age=&tl-room=5004782&tl-offer=10005437&tl-nights=1&tl-date=2027-01-09"
           }
         },
         {
@@ -85,28 +85,28 @@
           "engineRoomName": "New Baduy Condo",
           "engineRoomTypeId": "5004759",
           "weekday": {
-            "checkIn": "2026-12-29",
-            "checkOut": "2026-12-30",
-            "price": 1900000,
-            "breakfastIncluded": true,
-            "ratePlan": "Room Breakfast",
-            "ratePlanId": "10005437",
-            "mealPlanCode": "BreakFast",
-            "roomsLeft": 4,
-            "unavailableReason": null,
-            "sourceUrl": "https://sanghyang.com/book?hotel_id=500776&tl-cur=IDR&tl-adults=2&tl-children-age=&tl-room=5004759&tl-offer=10005437&tl-nights=1&tl-date=2026-12-29"
-          },
-          "weekend": {
-            "checkIn": "2027-01-02",
-            "checkOut": "2027-01-03",
-            "price": 3000000,
+            "checkIn": "2027-01-05",
+            "checkOut": "2027-01-06",
+            "price": 1140000,
             "breakfastIncluded": true,
             "ratePlan": "Room Breakfast",
             "ratePlanId": "10005437",
             "mealPlanCode": "BreakFast",
             "roomsLeft": 5,
             "unavailableReason": null,
-            "sourceUrl": "https://sanghyang.com/book?hotel_id=500776&tl-cur=IDR&tl-adults=2&tl-children-age=&tl-room=5004759&tl-offer=10005437&tl-nights=1&tl-date=2027-01-02"
+            "sourceUrl": "https://sanghyang.com/book?hotel_id=500776&tl-cur=IDR&tl-adults=2&tl-children-age=&tl-room=5004759&tl-offer=10005437&tl-nights=1&tl-date=2027-01-05"
+          },
+          "weekend": {
+            "checkIn": "2027-01-09",
+            "checkOut": "2027-01-10",
+            "price": 1805000,
+            "breakfastIncluded": true,
+            "ratePlan": "Room Breakfast",
+            "ratePlanId": "10005437",
+            "mealPlanCode": "BreakFast",
+            "roomsLeft": 5,
+            "unavailableReason": null,
+            "sourceUrl": "https://sanghyang.com/book?hotel_id=500776&tl-cur=IDR&tl-adults=2&tl-children-age=&tl-room=5004759&tl-offer=10005437&tl-nights=1&tl-date=2027-01-09"
           }
         },
         {
@@ -114,28 +114,28 @@
           "engineRoomName": "Krakatau Villa",
           "engineRoomTypeId": "5004778",
           "weekday": {
-            "checkIn": "2026-12-29",
-            "checkOut": "2026-12-30",
-            "price": 2100000,
+            "checkIn": "2027-01-05",
+            "checkOut": "2027-01-06",
+            "price": 1425000,
             "breakfastIncluded": true,
             "ratePlan": "Room Breakfast",
             "ratePlanId": "10005437",
             "mealPlanCode": "BreakFast",
             "roomsLeft": 3,
             "unavailableReason": null,
-            "sourceUrl": "https://sanghyang.com/book?hotel_id=500776&tl-cur=IDR&tl-adults=2&tl-children-age=&tl-room=5004778&tl-offer=10005437&tl-nights=1&tl-date=2026-12-29"
+            "sourceUrl": "https://sanghyang.com/book?hotel_id=500776&tl-cur=IDR&tl-adults=2&tl-children-age=&tl-room=5004778&tl-offer=10005437&tl-nights=1&tl-date=2027-01-05"
           },
           "weekend": {
-            "checkIn": "2027-01-02",
-            "checkOut": "2027-01-03",
-            "price": 3000000,
+            "checkIn": "2027-01-09",
+            "checkOut": "2027-01-10",
+            "price": 1995000,
             "breakfastIncluded": true,
             "ratePlan": "Room Breakfast",
             "ratePlanId": "10005437",
             "mealPlanCode": "BreakFast",
             "roomsLeft": 3,
             "unavailableReason": null,
-            "sourceUrl": "https://sanghyang.com/book?hotel_id=500776&tl-cur=IDR&tl-adults=2&tl-children-age=&tl-room=5004778&tl-offer=10005437&tl-nights=1&tl-date=2027-01-02"
+            "sourceUrl": "https://sanghyang.com/book?hotel_id=500776&tl-cur=IDR&tl-adults=2&tl-children-age=&tl-room=5004778&tl-offer=10005437&tl-nights=1&tl-date=2027-01-09"
           }
         },
         {
@@ -143,28 +143,28 @@
           "engineRoomName": "Krakatau Beach View",
           "engineRoomTypeId": "5004789",
           "weekday": {
-            "checkIn": "2026-12-29",
-            "checkOut": "2026-12-30",
-            "price": 2100000,
+            "checkIn": "2027-01-05",
+            "checkOut": "2027-01-06",
+            "price": 1425000,
             "breakfastIncluded": true,
             "ratePlan": "Room Breakfast",
             "ratePlanId": "10005437",
             "mealPlanCode": "BreakFast",
             "roomsLeft": 6,
             "unavailableReason": null,
-            "sourceUrl": "https://sanghyang.com/book?hotel_id=500776&tl-cur=IDR&tl-adults=2&tl-children-age=&tl-room=5004789&tl-offer=10005437&tl-nights=1&tl-date=2026-12-29"
+            "sourceUrl": "https://sanghyang.com/book?hotel_id=500776&tl-cur=IDR&tl-adults=2&tl-children-age=&tl-room=5004789&tl-offer=10005437&tl-nights=1&tl-date=2027-01-05"
           },
           "weekend": {
-            "checkIn": "2027-01-02",
-            "checkOut": "2027-01-03",
-            "price": 3250000,
+            "checkIn": "2027-01-09",
+            "checkOut": "2027-01-10",
+            "price": 1995000,
             "breakfastIncluded": true,
             "ratePlan": "Room Breakfast",
             "ratePlanId": "10005437",
             "mealPlanCode": "BreakFast",
             "roomsLeft": 6,
             "unavailableReason": null,
-            "sourceUrl": "https://sanghyang.com/book?hotel_id=500776&tl-cur=IDR&tl-adults=2&tl-children-age=&tl-room=5004789&tl-offer=10005437&tl-nights=1&tl-date=2027-01-02"
+            "sourceUrl": "https://sanghyang.com/book?hotel_id=500776&tl-cur=IDR&tl-adults=2&tl-children-age=&tl-room=5004789&tl-offer=10005437&tl-nights=1&tl-date=2027-01-09"
           }
         },
         {
@@ -172,28 +172,28 @@
           "engineRoomName": "Krakatau Suite",
           "engineRoomTypeId": "5004790",
           "weekday": {
-            "checkIn": "2026-12-29",
-            "checkOut": "2026-12-30",
-            "price": 2300000,
+            "checkIn": "2027-01-05",
+            "checkOut": "2027-01-06",
+            "price": 1805000,
             "breakfastIncluded": true,
             "ratePlan": "Room Breakfast",
             "ratePlanId": "10005437",
             "mealPlanCode": "BreakFast",
             "roomsLeft": 1,
             "unavailableReason": null,
-            "sourceUrl": "https://sanghyang.com/book?hotel_id=500776&tl-cur=IDR&tl-adults=2&tl-children-age=&tl-room=5004790&tl-offer=10005437&tl-nights=1&tl-date=2026-12-29"
+            "sourceUrl": "https://sanghyang.com/book?hotel_id=500776&tl-cur=IDR&tl-adults=2&tl-children-age=&tl-room=5004790&tl-offer=10005437&tl-nights=1&tl-date=2027-01-05"
           },
           "weekend": {
-            "checkIn": "2027-01-02",
-            "checkOut": "2027-01-03",
-            "price": null,
-            "breakfastIncluded": null,
-            "ratePlan": null,
-            "ratePlanId": null,
-            "mealPlanCode": null,
-            "roomsLeft": null,
-            "unavailableReason": "Tidak ditawarkan booking engine untuk check-in 2027-01-02, 1 malam, 2 dewasa (kamar habis atau tidak dijual untuk tanggal itu)",
-            "sourceUrl": "https://sanghyang.com/book?hotel_id=500776&tl-cur=IDR&tl-adults=2&tl-children-age=&tl-nights=1&tl-date=2027-01-02"
+            "checkIn": "2027-01-09",
+            "checkOut": "2027-01-10",
+            "price": 2185000,
+            "breakfastIncluded": true,
+            "ratePlan": "Room Breakfast",
+            "ratePlanId": "10005437",
+            "mealPlanCode": "BreakFast",
+            "roomsLeft": 1,
+            "unavailableReason": null,
+            "sourceUrl": "https://sanghyang.com/book?hotel_id=500776&tl-cur=IDR&tl-adults=2&tl-children-age=&tl-room=5004790&tl-offer=10005437&tl-nights=1&tl-date=2027-01-09"
           }
         },
         {
@@ -201,28 +201,28 @@
           "engineRoomName": "Baduy Suite",
           "engineRoomTypeId": "5004791",
           "weekday": {
-            "checkIn": "2026-12-29",
-            "checkOut": "2026-12-30",
-            "price": 2500000,
+            "checkIn": "2027-01-05",
+            "checkOut": "2027-01-06",
+            "price": 1995000,
             "breakfastIncluded": true,
             "ratePlan": "Room Breakfast",
             "ratePlanId": "10005437",
             "mealPlanCode": "BreakFast",
             "roomsLeft": 3,
             "unavailableReason": null,
-            "sourceUrl": "https://sanghyang.com/book?hotel_id=500776&tl-cur=IDR&tl-adults=2&tl-children-age=&tl-room=5004791&tl-offer=10005437&tl-nights=1&tl-date=2026-12-29"
+            "sourceUrl": "https://sanghyang.com/book?hotel_id=500776&tl-cur=IDR&tl-adults=2&tl-children-age=&tl-room=5004791&tl-offer=10005437&tl-nights=1&tl-date=2027-01-05"
           },
           "weekend": {
-            "checkIn": "2027-01-02",
-            "checkOut": "2027-01-03",
-            "price": 3600000,
+            "checkIn": "2027-01-09",
+            "checkOut": "2027-01-10",
+            "price": 2375000,
             "breakfastIncluded": true,
             "ratePlan": "Room Breakfast",
             "ratePlanId": "10005437",
             "mealPlanCode": "BreakFast",
             "roomsLeft": 3,
             "unavailableReason": null,
-            "sourceUrl": "https://sanghyang.com/book?hotel_id=500776&tl-cur=IDR&tl-adults=2&tl-children-age=&tl-room=5004791&tl-offer=10005437&tl-nights=1&tl-date=2027-01-02"
+            "sourceUrl": "https://sanghyang.com/book?hotel_id=500776&tl-cur=IDR&tl-adults=2&tl-children-age=&tl-room=5004791&tl-offer=10005437&tl-nights=1&tl-date=2027-01-09"
           }
         }
       ],
